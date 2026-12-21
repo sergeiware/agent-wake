@@ -31,6 +31,9 @@ no_surface = "agent_wake.clients:NoSurfaceAdapter"
 [project.entry-points."agent_wake.health_readers"]
 file = "agent_wake.fallback:FileEventPathReader"
 
+[project.entry-points."enno.modules"]
+agent-wake = "agent_wake.enno_module:get_manifest"
+
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8"]
 

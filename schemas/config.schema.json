@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sergeiware.dev/enno/modules/agent-wake/config/v1.json",
+  "title": "Agent Wake Configuration",
+  "type": "object",
+  "properties": {
+    "clients": {
+      "type": "object"
+    },
+    "fallback": {
+      "type": "object",
+      "properties": {
+        "poll_interval_seconds": {
+          "type": "number",
+          "minimum": 1
+        }
+      }
+    },
+    "service": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}
