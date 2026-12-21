@@ -1,0 +1,46 @@
+schema_version = "1.1"
+name = "agent-wake"
+version = "0.1.10"
+description = "Route events to Claude Code, Codex and agy sessions and wake them, on Linux, macOS and Windows"
+owned_packages = ["agent_wake"]
+supported_os = ["linux", "macos", "windows"]
+
+[config]
+schema = "schemas/config.schema.json"
+overlay_points = ["clients", "fallback.poll_interval_seconds", "service.root"]
+
+[health]
+command = ["agent-wake", "--version"]
+timeout_seconds = 10
+
+[events]
+emits = ["enno.agent_wake.session.woken", "enno.agent_wake.event.written"]
+consumes = ["enno.inbox.message.arrived", "enno.beads.task.assigned"]
+
+[interfaces.cli]
+command = "agent-wake"
+verbs = ["events", "service", "fallback"]
+supports_json = true
+version_flag = "--version"
+
+[interfaces.cli.exit_codes]
+0 = "ok"
+1 = "write_error"
+2 = "usage_error"
+
+[interfaces.mcp]
+enabled = false
+transport = "none"
+tools = []
+
+[interfaces.api]
+kind = "python-protocol"
+api_version = "1.0.0"
+entrypoint = "agent_wake.enno_module:get_api"
+
+[interfaces.schemas]
+schema_dialect = "https://json-schema.org/draft/2020-12/schema"
+event_envelope = "cloudevents-1.0"
+
+[interfaces.schemas.outputs]
+event_record = "schemas/event-record.schema.json"
