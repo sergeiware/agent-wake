@@ -126,7 +126,7 @@ def due_identity(record: Mapping[str, Any]) -> str | None:
 
 
 class PickupObserver:
-    """Dispatcher job emitting one ``pickup-observe`` event per live session per interval."""
+    """Dispatcher job emitting one ``pickup-observe`` event per live session per observation period."""
 
     name = "pickup-observer"
     child = None
