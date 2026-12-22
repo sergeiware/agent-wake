@@ -380,3 +380,30 @@ def test_real_tmux_wrapped_client_foreground_pgrp_and_80_col_midword_wrap(tmp_pa
         assert "unexpected-pane-command" in (after.cause or "")
     finally:
         subprocess.run(["tmux", "-S", str(socket), "kill-server"], check=False)
+
+
+def test_verify_staged_requires_exact_match_and_refuses_concurrent_human_typing():
+    sent: list[list[str]] = []
+
+    def runner(argv, _timeout):
+        if "capture-pane" in argv:
+            return subprocess.CompletedProcess(
+                list(argv),
+                0,
+                stdout="──────────\n❯ line one plus human text\n──────────\n",
+                stderr="",
+            )
+        sent.append(list(argv))
+        return subprocess.CompletedProcess(list(argv), 0, stdout="", stderr="")
+
+    driver = TmuxPaneDriver(
+        expected_commands=["claude"],
+        verify_timeout_s=0.05,
+        verify_poll_s=0.01,
+        runner=runner,
+    )
+    session = SessionRef("w", client="claude", pane="%5")
+    assert driver.send(session, "line one") is False
+    assert driver.last_send_cause == "pane-stage-unverified-foreign-draft-left"
+    assert not any(cmd[-1] == "Enter" for cmd in sent)
+    assert not any(cmd[-1] == "C-u" for cmd in sent)
