@@ -1,6 +1,7 @@
 """Call-time dispatch configuration: the tracked profile, the host overlay and an override."""
 
 import math
+import subprocess
 import sys
 from pathlib import Path
 
@@ -382,3 +383,34 @@ def test_given_the_event_wake_table_when_read_then_watch_proof_and_ack_defaults_
     assert config.event_wake_settings(overridden)["ack_timeout_s"] == 7.5
     zero = config.event_wake_settings({"event_wake": {"ack_timeout_s": 0}})
     assert zero["ack_timeout_s"] == 30
+
+
+def test_given_config_files_when_resolved_then_none_is_read_in_the_locale_encoding(
+    layers,
+):
+    tmp_path, tracked, _, environ = layers
+    override = tmp_path / "override.toml"
+    override.write_text("# \u276f prompt\n", encoding="utf-8")
+    environ[config.ENVIRONMENT_VARIABLE] = str(override)
+    code = (
+        "import sys; from agent_wake import config; "
+        f"config.resolve(sys.argv[1], {environ!r})"
+    )
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "warn_default_encoding",
+            "-W",
+            "error::EncodingWarning",
+            "-c",
+            code,
+            str(tracked),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
