@@ -50,6 +50,7 @@ The only runtime dependency is `pywin32`, and only on Windows.
 | `agent-wake service watch --session SLUG` | Run the foreground watcher for one session, when the host registers one. |
 | `agent-wake fallback run --root DIR [--once]` | Start fallback for the host, or process one round and exit. |
 | `agent-wake fallback status --root DIR` | Print event-path health, pause and delivery coverage without reading a channel. |
+| `agent-wake pickup check --session SLUG [--config PATH] [--json]` | Inspect ready backlog pickup eligibility and backoff cadence for an idle session. |
 
 `events write` lets a shell script raise an event without importing Python. It writes the
 record atomically (a staged file, `fsync`, then a rename into place) as
@@ -302,3 +303,25 @@ publisher are registered on PyPI, leave the variable unset and that job is skipp
 ## Licence
 
 Apache-2.0. See [LICENSE](LICENSE).
+
+
+## Idle-agent backlog pickup
+
+Register the built-in `pickup` channel provider to prompt idle sessions when ready work is
+available, with exponential backoff (`first_after_seconds`, then `repeat_minutes` doubling up
+to `backoff_cap_minutes`):
+
+```toml
+[fallback]
+providers = ["pickup"]
+
+[fallback.channel_providers.pickup]
+state_command = ["my-backlog-cli", "state"]
+first_after_seconds = 120
+repeat_minutes = 15
+backoff_cap_minutes = 60
+```
+
+`state_command` is invoked with `--session <slug>@<host> --snapshot fallback --json` and
+returns JSON with `admitted` (boolean) and `workable.count` (integer). When no work is
+admitted, the backoff counter resets automatically.
