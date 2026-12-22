@@ -233,8 +233,9 @@ def _pane_command(socket: Path, pane_id: str) -> str:
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
 def test_real_tmux_refuses_shell_permission_prompt_and_draft_without_typing(
     tmp_path: Path,
+    short_socket_dir: Path,
 ):
-    socket = tmp_path / "guard-test.sock"
+    socket = short_socket_dir / "guard-test.sock"
     try:
         # 1. Shell prompt: expected_commands=["claude"] refuses with nothing typed
         shell_out = tmp_path / "shell.txt"
@@ -391,8 +392,9 @@ def test_unverified_stage_clears_only_exact_own_text_and_leaves_foreign_draft():
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
 def test_real_tmux_wrapped_client_foreground_pgrp_and_80_col_midword_wrap(
     tmp_path: Path,
+    short_socket_dir: Path,
 ):
-    socket = tmp_path / "wrap-test.sock"
+    socket = short_socket_dir / "wrap-test.sock"
     out_file = tmp_path / "wrapped-ok.txt"
     wrapper_script = tmp_path / "client_in_wrapper.py"
     wrapper_script.write_text(

@@ -130,8 +130,8 @@ def test_fallback_status_discovers_agy_entry_point(tmp_path: Path, capsys):
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
-def test_agy_pane_surface_real_tmux_delivery(tmp_path: Path):
-    socket = tmp_path / "agy-wake-test.sock"
+def test_agy_pane_surface_real_tmux_delivery(tmp_path: Path, short_socket_dir: Path):
+    socket = short_socket_dir / "agy-wake-test.sock"
     out_file = tmp_path / "received.txt"
     script = tmp_path / "agy_fake.py"
     script.write_text(
