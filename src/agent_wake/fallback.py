@@ -162,17 +162,21 @@ def _read_settings(path):
     sessions = []
     for slug, entry in _table(table.get("sessions", {}), "sessions").items():
         entry = _table(entry, "sessions")
-        client, thread = entry.get("client"), entry.get("thread_id", "")
+        client = entry.get("client")
+        thread = entry.get("thread_id", "")
+        pane = entry.get("pane", "")
         if (
             not isinstance(client, str)
             or not client
             or not isinstance(thread, str)
             or "\0" in thread
+            or not isinstance(pane, str)
+            or "\0" in pane
         ):
             raise ValueError(
-                "invalid fallback.sessions (requires client and optional thread_id)"
+                "invalid fallback.sessions (requires client and optional thread_id, pane)"
             )
-        sessions.append(SessionRef(slug, session_id=thread, client=client))
+        sessions.append(SessionRef(slug, session_id=thread, client=client, pane=pane))
     return table, sessions, queued_max_s, _parse_pause(table.get("pause"))
 
 

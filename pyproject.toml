@@ -19,12 +19,13 @@ classifiers = [
 ]
 
 [project.urls]
-Repository = "https://github.com/sergeiwallace/agent-wake"
+Repository = "https://github.com/sergeiware/agent-wake"
 
 [project.scripts]
 agent-wake = "agent_wake.cli:main"
 
 [project.entry-points."agent_wake.clients"]
+claude = "agent_wake.clients.claude:ClaudeAdapter"
 codex = "agent_wake.clients.codex:CodexAdapter"
 no_surface = "agent_wake.clients:NoSurfaceAdapter"
 

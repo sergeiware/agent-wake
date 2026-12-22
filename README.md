@@ -145,9 +145,20 @@ queued_max_s = 60
 client = "codex"
 thread_id = "example-thread"
 
+[fallback.sessions.claude-worker]
+client = "claude"
+pane = "%1"
+
 [fallback.clients.codex]
 queue_command = ["example-queue", "--stdin"]
 # next_adapter = "host-pane"    # Optional registered adapter, tried after the queue
+
+[fallback.clients.claude]
+# Optional command/hook delivery surface (stdin receives the wake prompt):
+# deliver_command = ["claude-wake-hook"]
+# Optional tmux settings when delivering to a session's `pane`:
+# tmux_bin = "tmux"
+# expected_commands = ["claude"]
 
 # Optional pause read at startup. Remove it or let the deadline pass to resume.
 # [fallback.pause]
