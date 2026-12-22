@@ -238,7 +238,7 @@ class TmuxPaneDriver:
                 if _detect_dialog(lines) is not None:
                     return False
                 found, content = _composer_content(lines, self.client_kind)
-                if found and expected in _compact(content):
+                if found and _compact(content) == expected:
                     return True
             if time.monotonic() >= deadline:
                 return False
