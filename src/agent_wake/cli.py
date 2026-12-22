@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, fallback, service
+from . import __version__, fallback, pickup, service
 from .events import Event, write_record
 from .targets import SessionTarget, safe_identity
 
@@ -39,6 +39,7 @@ def _parser():
     )
     service.add_parser(commands)
     fallback._add_parser(commands)
+    pickup.add_parser(commands)
     return parser, events
 
 
@@ -71,6 +72,8 @@ def main(argv=None):
         return service.run(args)
     if args.command == "fallback":
         return fallback._run(args)
+    if args.command == "pickup":
+        return pickup.run(args)
     if args.action is None:
         events.print_help(sys.stderr)
         return 2

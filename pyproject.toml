@@ -28,6 +28,9 @@ agent-wake = "agent_wake.cli:main"
 codex = "agent_wake.clients.codex:CodexAdapter"
 no_surface = "agent_wake.clients:NoSurfaceAdapter"
 
+[project.entry-points."agent_wake.channel_providers"]
+pickup = "agent_wake.pickup:PickupChannelProvider"
+
 [project.entry-points."agent_wake.health_readers"]
 file = "agent_wake.fallback:FileEventPathReader"
 
