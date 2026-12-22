@@ -77,7 +77,8 @@ class PaneSurface:
             )
         if self.driver.send(session, _text(items)):
             return Delivery("delivered")
-        return Delivery("unknown", cause="pane-send-unconfirmed")
+        cause = getattr(self.driver, "last_send_cause", None) or "pane-send-unconfirmed"
+        return Delivery("unknown", cause=cause)
 
 
 class NoSurfaceAdapter:

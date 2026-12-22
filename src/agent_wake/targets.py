@@ -24,6 +24,7 @@ class SessionRef:
     poll_only: bool = False
     client: str = ""
     generation: str = ""
+    pane: str = ""
 
     def __post_init__(self):
         safe_identity(self.slug)
