@@ -114,7 +114,6 @@ def test_tmux_pane_driver_verifies_staged_text_before_enter_and_reports_unknown_
         tmux_bin="tmux",
         socket="/tmp/test.sock",
         verify_timeout_s=0.05,
-        verify_poll_s=0.01,
         runner=runner,
     )
     session = SessionRef("worker", client="claude", pane="%3")
@@ -370,7 +369,6 @@ def test_unverified_stage_clears_only_exact_own_text_and_leaves_foreign_draft():
     driver = TmuxPaneDriver(
         expected_commands=["claude"],
         verify_timeout_s=0.05,
-        verify_poll_s=0.01,
         runner=runner,
     )
     session = SessionRef("w", client="claude", pane="%5")
@@ -509,7 +507,6 @@ def test_verify_staged_requires_exact_match_and_refuses_concurrent_human_typing(
     driver = TmuxPaneDriver(
         expected_commands=["claude"],
         verify_timeout_s=0.05,
-        verify_poll_s=0.01,
         runner=runner,
     )
     session = SessionRef("w", client="claude", pane="%5")
@@ -517,3 +514,54 @@ def test_verify_staged_requires_exact_match_and_refuses_concurrent_human_typing(
     assert driver.last_send_cause == "pane-stage-unverified-foreign-draft-left"
     assert not any(cmd[-1] == "Enter" for cmd in sent)
     assert not any(cmd[-1] == "C-u" for cmd in sent)
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
+def test_given_a_slow_redraw_when_delivering_then_waits_for_pane_output(
+    tmp_path: Path, short_socket_dir: Path
+):
+    socket = short_socket_dir / "slow.sock"
+    received = tmp_path / "received.txt"
+    script = tmp_path / "slow.py"
+    script.write_text(
+        "import os, pathlib, sys, time, tty\n"
+        "tty.setraw(0)\n"
+        "frame = '\\033[H\\033[2J' + '─' * 20 + '\\r\\n❯ {}\\r\\n' + '─' * 20 + '\\r\\n'\n"
+        "os.write(1, frame.format('').encode())\n"
+        "typed = b''\n"
+        "while not typed.endswith(b'\\r'):\n"
+        "    typed += os.read(0, 4096)\n"
+        "    if not typed.endswith(b'\\r'):\n"
+        "        time.sleep(0.4)\n"
+        "        os.write(1, frame.format(typed.decode()).encode())\n"
+        f"part = pathlib.Path({str(received) + '.part'!r})\n"
+        "part.write_bytes(typed)\n"
+        f"part.rename({str(received)!r})\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    try:
+        pane = _start_fake_pane(socket, script, "slow")
+        time.sleep(0.3)
+        driver = TmuxPaneDriver(
+            expected_commands=[_pane_command(socket, pane)],
+            socket=str(socket),
+            verify_timeout_s=30.0,
+        )
+        started = time.monotonic()
+        outcome = PaneSurface(driver).deliver(
+            SessionRef("w", client="claude", pane=pane), [_item("slow-nonce")]
+        )
+        assert outcome.state == "delivered", outcome.cause
+        # Woken by the redraw, not by the verify timeout running out.
+        assert time.monotonic() - started < 10
+        deadline = time.time() + 5.0
+        while not received.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert b"slow-nonce" in received.read_bytes()
+        clients = subprocess.check_output(
+            ["tmux", "-S", str(socket), "list-clients"], text=True
+        )
+        assert clients == ""
+    finally:
+        subprocess.run(["tmux", "-S", str(socket), "kill-server"], check=False)

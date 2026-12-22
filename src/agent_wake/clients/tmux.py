@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+import contextlib
+import os
 import re
 import subprocess
 import time
 
 from . import Readiness
 from ..targets import SessionRef
+from ..waiting import wait_readable
 
 Runner = Callable[[Sequence[str], float], subprocess.CompletedProcess[str]]
 
@@ -120,7 +123,6 @@ class TmuxPaneDriver:
         socket: str | None = None,
         timeout: float = 10.0,
         verify_timeout_s: float = 0.5,
-        verify_poll_s: float = 0.05,
         runner: Runner | None = None,
     ) -> None:
         if not isinstance(tmux_bin, str) or not tmux_bin or "\0" in tmux_bin:
@@ -144,7 +146,6 @@ class TmuxPaneDriver:
         self.client_kind = client_kind
         self.timeout = float(timeout)
         self.verify_timeout_s = float(verify_timeout_s)
-        self.verify_poll_s = float(verify_poll_s)
         self._runner = _default_runner if runner is None else runner
         self.last_send_cause: str | None = None
 
@@ -233,20 +234,69 @@ class TmuxPaneDriver:
             return Readiness(False, "composer-has-draft")
         return Readiness(True)
 
+    def _staged_state(self, pane: str, expected: str) -> bool | None:
+        """True once the composer holds the payload, False on a dialog, else None."""
+        lines = self._capture_lines(pane)
+        if lines is None:
+            return None
+        if _detect_dialog(lines) is not None:
+            return False
+        found, content = _composer_content(lines, self.client_kind)
+        return True if found and _compact(content) == expected else None
+
+    @contextlib.contextmanager
+    def _pane_output(self, pane: str) -> Iterator[Callable[[float], bool]]:
+        """Yield a kernel wait that is True when the pane's session reports news.
+
+        A control-mode client receives a line for every write to the pane. The wait
+        is False on timeout and when tmux cannot be attached to.
+        """
+        argv = [
+            *self._base_argv(),
+            "-C",
+            "attach-session",
+            "-f",
+            "ignore-size,read-only",
+            "-t",
+            pane,
+        ]
+        try:
+            client = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            yield lambda _timeout: False
+            return
+
+        def output_arrived(timeout: float) -> bool:
+            if not wait_readable((client.stdout,), timeout):
+                return False
+            return bool(os.read(client.stdout.fileno(), 65536))
+
+        try:
+            yield output_arrived
+        finally:
+            client.kill()
+            client.communicate()
+
     def _verify_staged(self, pane: str, payload: str) -> bool:
         expected = _compact(payload)
-        deadline = time.monotonic() + self.verify_timeout_s
-        while True:
-            lines = self._capture_lines(pane)
-            if lines is not None:
-                if _detect_dialog(lines) is not None:
+        staged = self._staged_state(pane, expected)
+        if staged is not None:
+            return staged
+        with self._pane_output(pane) as output_arrived:
+            deadline = time.monotonic() + self.verify_timeout_s
+            while True:
+                remaining = deadline - time.monotonic()
+                woke = remaining > 0 and output_arrived(remaining)
+                staged = self._staged_state(pane, expected)
+                if staged is not None:
+                    return staged
+                if not woke:
                     return False
-                found, content = _composer_content(lines, self.client_kind)
-                if found and _compact(content) == expected:
-                    return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(self.verify_poll_s)
 
     def _cleanup_unverified_stage(self, pane: str, payload: str) -> str:
         lines = self._capture_lines(pane)

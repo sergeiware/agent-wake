@@ -97,7 +97,6 @@ def test_agy_pane_surface_records_receipt_and_skips_duplicate_send(tmp_path: Pat
         expected_commands=["agy"],
         client_kind="agy",
         verify_timeout_s=0.1,
-        verify_poll_s=0.01,
         runner=runner,
     )
     receipts = AgyReceiptStore(tmp_path)
