@@ -25,6 +25,7 @@ Repository = "https://github.com/sergeiware/agent-wake"
 agent-wake = "agent_wake.cli:main"
 
 [project.entry-points."agent_wake.clients"]
+agy = "agent_wake.clients.agy:AgyAdapter"
 claude = "agent_wake.clients.claude:ClaudeAdapter"
 codex = "agent_wake.clients.codex:CodexAdapter"
 no_surface = "agent_wake.clients:NoSurfaceAdapter"

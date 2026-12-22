@@ -149,6 +149,10 @@ thread_id = "example-thread"
 client = "claude"
 pane = "%1"
 
+[fallback.sessions.agy-worker]
+client = "agy"
+pane = "%2"
+
 [fallback.clients.codex]
 queue_command = ["example-queue", "--stdin"]
 # next_adapter = "host-pane"    # Optional registered adapter, tried after the queue
@@ -159,6 +163,12 @@ queue_command = ["example-queue", "--stdin"]
 # Optional tmux settings when delivering to a session's `pane`:
 # tmux_bin = "tmux"
 # expected_commands = ["claude"]
+
+[fallback.clients.agy]
+# Optional command delivery surface and durable idempotency receipts (default true):
+# deliver_command = ["agy-wake-hook"]
+# receipts = true
+# tmux_bin = "tmux"
 
 # Optional pause read at startup. Remove it or let the deadline pass to resume.
 # [fallback.pause]
