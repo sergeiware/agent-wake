@@ -29,7 +29,9 @@ _DIALOG_PATTERNS = (
     ("confirm-prompt", re.compile(r"\[(?:y/N|Y/n|y/n)\]")),
     ("turn-running", re.compile(r"\besc to interrupt\b", re.IGNORECASE)),
 )
-_NUMBERED_OPTION = re.compile(r"^\s*(?:(?P<cursor>[❯›>])\s+)?(?P<num>[1-9][0-9]?)\.\s+\S")
+_NUMBERED_OPTION = re.compile(
+    r"^\s*(?:(?P<cursor>[❯›>])\s+)?(?P<num>[1-9][0-9]?)\.\s+\S"
+)
 _CLAUDE_CURSOR = re.compile(r"^\s*❯(.*)$")
 _AGY_CURSOR = re.compile(r"^\s*>(.*)$")
 _CLAUDE_PLACEHOLDER = re.compile(r'^Try\s+".*"$')
@@ -128,7 +130,9 @@ class TmuxPaneDriver:
         ):
             raise ValueError("invalid tmux_socket")
         cmds = tuple(
-            cmd.strip() for cmd in expected_commands if isinstance(cmd, str) and cmd.strip()
+            cmd.strip()
+            for cmd in expected_commands
+            if isinstance(cmd, str) and cmd.strip()
         )
         if not cmds:
             raise ValueError("expected_commands must be non-empty")
@@ -253,7 +257,9 @@ class TmuxPaneDriver:
             return "pane-send-unconfirmed"
         if _compact(content) == _compact(payload):
             try:
-                self._runner([*self._base_argv(), "send-keys", "-t", pane, "C-u"], self.timeout)
+                self._runner(
+                    [*self._base_argv(), "send-keys", "-t", pane, "C-u"], self.timeout
+                )
             except (OSError, subprocess.TimeoutExpired):
                 return "pane-stage-unverified-clear-failed"
             return "pane-stage-unverified-cleared"
@@ -290,7 +296,9 @@ class TmuxPaneDriver:
                 self.last_send_cause = "pane-stage-failed"
                 return False
             if not self._verify_staged(session.pane, payload):
-                self.last_send_cause = self._cleanup_unverified_stage(session.pane, payload)
+                self.last_send_cause = self._cleanup_unverified_stage(
+                    session.pane, payload
+                )
                 return False
             second = self._runner(send_enter, self.timeout)
             if second.returncode != 0:
