@@ -8,6 +8,8 @@ native kernel wait: inotify on Linux, kqueue on macOS and `ReadDirectoryChangesW
 Windows. Nothing samples on a timer, and a platform with no native backend raises
 `WatchUnavailable` instead of returning a watch that never fires.
 
+Release 0.1.11 adds the backlog pickup provider and the `agent-wake pickup` command.
+
 Release 0.1.7 stops a closed `WakeSignal` from notifying, reading or closing a descriptor
 number another file has reused. Host distributions supply the channels that know where to find
 pending items.

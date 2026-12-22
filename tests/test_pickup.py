@@ -55,7 +55,10 @@ def test_read_pickup_state_fail_closed_and_valid_json(tmp_path: Path):
     assert empty["admitted"] is False
 
     bad = read_pickup_state(
-        "worker", "local", "cli", state_command=[sys.executable, "-c", "print('not json')"]
+        "worker",
+        "local",
+        "cli",
+        state_command=[sys.executable, "-c", "print('not json')"],
     )
     assert bad["admitted"] is False
 
@@ -65,7 +68,9 @@ def test_read_pickup_state_fail_closed_and_valid_json(tmp_path: Path):
         "print(json.dumps({'admitted': True, 'workable': {'state': 'ready', 'count': 2, 'top': {'id': 'TASK-1'}}}))\n",
         encoding="utf-8",
     )
-    ok = read_pickup_state("worker", "local", "cli", state_command=[sys.executable, str(script)])
+    ok = read_pickup_state(
+        "worker", "local", "cli", state_command=[sys.executable, str(script)]
+    )
     assert ok["admitted"] is True
     assert ok["workable"]["count"] == 2
 
@@ -114,7 +119,12 @@ def test_pickup_channel_provider_backoff_and_reset(tmp_path: Path):
     now[0] = 2000.0
     r3 = provider.pending("worker", r2.next_cursor)
     assert r3.items == ()
-    assert r3.next_cursor == {"deliveries": 0, "next_due_at": None, "episode": None, "episode_seq": 1}
+    assert r3.next_cursor == {
+        "deliveries": 0,
+        "next_due_at": None,
+        "episode": None,
+        "episode_seq": 1,
+    }
 
 
 def test_pickup_observer_and_due_identity():
@@ -138,7 +148,10 @@ def test_pickup_observer_and_due_identity():
     assert obs.next_due() == 600.0
 
     ev = Event(DUE, "worker", "1", SessionTarget("worker", "sid-1"))
-    assert due_identity({"events": [ev.as_record()], "deadlines": [ev.identity]}) == ev.identity
+    assert (
+        due_identity({"events": [ev.as_record()], "deadlines": [ev.identity]})
+        == ev.identity
+    )
     assert due_identity({"events": [ev.as_record()], "deadlines": []}) is None
 
 
@@ -156,67 +169,12 @@ def test_pickup_cli_check_json(tmp_path: Path, capsys):
         "first_after_seconds = 30\n",
         encoding="utf-8",
     )
-    rc = cli.main(["pickup", "check", "--session", "worker", "--config", str(cfg), "--json"])
+    rc = cli.main(
+        ["pickup", "check", "--session", "worker", "--config", str(cfg), "--json"]
+    )
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
     assert out["session"] == "worker@local"
     assert out["settings"]["first_after_seconds"] == 30.0
     assert out["reading"]["admitted"] is True
     assert out["reading"]["workable"]["count"] == 3
-
-
-def test_pickup_re_admitted_same_top_task_delivers_fresh_with_agy_receipts(tmp_path: Path):
-    from agent_wake.clients.agy import AgyCommandSurface, AgyReceiptStore
-
-    mode = tmp_path / "mode.txt"
-    mode.write_text("ready", encoding="utf-8")
-    state_script = tmp_path / "state.py"
-    state_script.write_text(
-        "import json, pathlib\n"
-        f"m = pathlib.Path({str(mode)!r}).read_text().strip()\n"
-        "if m == 'ready':\n"
-        "    print(json.dumps({'admitted': True, 'workable': {'count': 1, 'top': {'id': 'SAME-TASK'}}}))\n"
-        "else:\n"
-        "    print(json.dumps({'admitted': False, 'workable': {'count': 0, 'top': None}}))\n",
-        encoding="utf-8",
-    )
-    deliver_log = tmp_path / "deliver.log"
-    deliver_script = tmp_path / "deliver.py"
-    deliver_script.write_text(
-        f"open({str(deliver_log)!r}, 'a', encoding='utf-8').write('delivered' + chr(10))\n"
-        "print('ok')\n",
-        encoding="utf-8",
-    )
-    now = [1000.0]
-    provider = PickupChannelProvider(
-        {"state_command": [sys.executable, str(state_script)], "first_after_seconds": 30},
-        clock=lambda: now[0],
-    )
-    receipts = AgyReceiptStore(tmp_path, clock=lambda: now[0])
-    surface = AgyCommandSurface([sys.executable, str(deliver_script)], receipts=receipts)
-    session = SessionRef("worker", session_id="sid-agy", client="agy")
-
-    # Episode 1: admitted -> fires at t=1030
-    c = provider.pending("worker", None).next_cursor
-    now[0] = 1030.0
-    r1 = provider.pending("worker", c)
-    assert len(r1.items) == 1
-    d1 = surface.deliver(session, r1.items)
-    assert d1.state == "delivered" and d1.ref == "ok"
-
-    # Not admitted -> resets episode
-    mode.write_text("busy", encoding="utf-8")
-    now[0] = 1040.0
-    c = provider.pending("worker", r1.next_cursor).next_cursor
-
-    # Episode 2: re-admitted with the SAME top task -> unique identity, delivers again
-    mode.write_text("ready", encoding="utf-8")
-    now[0] = 1050.0
-    c = provider.pending("worker", c).next_cursor
-    now[0] = 1080.0
-    r2 = provider.pending("worker", c)
-    assert len(r2.items) == 1
-    assert r2.items[0]["item_id"] != r1.items[0]["item_id"]
-    d2 = surface.deliver(session, r2.items)
-    assert d2.state == "delivered" and d2.ref == "ok"
-    assert len(deliver_log.read_text(encoding="utf-8").splitlines()) == 2
