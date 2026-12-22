@@ -40,16 +40,22 @@ def test_tmux_pane_driver_readiness_checks():
     def make_runner(meta_stdout: str, capture_stdout: str = ""):
         def runner(argv, _timeout):
             if "display-message" in argv:
-                return subprocess.CompletedProcess(list(argv), 0, stdout=meta_stdout, stderr="")
-            return subprocess.CompletedProcess(list(argv), 0, stdout=capture_stdout, stderr="")
+                return subprocess.CompletedProcess(
+                    list(argv), 0, stdout=meta_stdout, stderr=""
+                )
+            return subprocess.CompletedProcess(
+                list(argv), 0, stdout=capture_stdout, stderr=""
+            )
 
         return runner
 
     session = SessionRef("worker", client="claude", pane="%7")
 
-    assert not TmuxPaneDriver(expected_commands=["claude"]).ready(
-        SessionRef("worker", client="claude")
-    ).ready
+    assert (
+        not TmuxPaneDriver(expected_commands=["claude"])
+        .ready(SessionRef("worker", client="claude"))
+        .ready
+    )
 
     r_dead = TmuxPaneDriver(
         expected_commands=["claude"], runner=make_runner("1\t0\tclaude\n")
@@ -108,7 +114,6 @@ def test_tmux_pane_driver_verifies_staged_text_before_enter_and_reports_unknown_
         tmux_bin="tmux",
         socket="/tmp/test.sock",
         verify_timeout_s=0.05,
-        verify_poll_s=0.01,
         runner=runner,
     )
     session = SessionRef("worker", client="claude", pane="%3")
@@ -163,8 +168,8 @@ def test_claude_command_surface_refusal():
 def test_fallback_status_discovers_claude_entry_point(tmp_path: Path, capsys):
     cfg = tmp_path / "agent-wake.toml"
     cfg.write_text(
-        '[fallback]\n'
-        '[fallback.sessions.claude-worker]\n'
+        "[fallback]\n"
+        "[fallback.sessions.claude-worker]\n"
         'client = "claude"\n'
         'pane = "%1"\n',
         encoding="utf-8",
@@ -180,25 +185,56 @@ def test_fallback_status_discovers_claude_entry_point(tmp_path: Path, capsys):
 
 def _start_fake_pane(socket: Path, script_path: Path, name: str) -> str:
     subprocess.run(
-        ["tmux", "-S", str(socket), "new-session", "-d", "-s", name, sys.executable, str(script_path)],
+        [
+            "tmux",
+            "-S",
+            str(socket),
+            "new-session",
+            "-d",
+            "-s",
+            name,
+            sys.executable,
+            str(script_path),
+        ],
         check=True,
     )
     return subprocess.check_output(
-        ["tmux", "-S", str(socket), "display-message", "-p", "-t", f"{name}:0.0", "#{pane_id}"],
+        [
+            "tmux",
+            "-S",
+            str(socket),
+            "display-message",
+            "-p",
+            "-t",
+            f"{name}:0.0",
+            "#{pane_id}",
+        ],
         text=True,
     ).strip()
 
 
 def _pane_command(socket: Path, pane_id: str) -> str:
     return subprocess.check_output(
-        ["tmux", "-S", str(socket), "display-message", "-p", "-t", pane_id, "#{pane_current_command}"],
+        [
+            "tmux",
+            "-S",
+            str(socket),
+            "display-message",
+            "-p",
+            "-t",
+            pane_id,
+            "#{pane_current_command}",
+        ],
         text=True,
     ).strip()
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
-def test_real_tmux_refuses_shell_permission_prompt_and_draft_without_typing(tmp_path: Path):
-    socket = tmp_path / "guard-test.sock"
+def test_real_tmux_refuses_shell_permission_prompt_and_draft_without_typing(
+    tmp_path: Path,
+    short_socket_dir: Path,
+):
+    socket = short_socket_dir / "guard-test.sock"
     try:
         # 1. Shell prompt: expected_commands=["claude"] refuses with nothing typed
         shell_out = tmp_path / "shell.txt"
@@ -207,12 +243,25 @@ def test_real_tmux_refuses_shell_permission_prompt_and_draft_without_typing(tmp_
             check=True,
         )
         sh_pane = subprocess.check_output(
-            ["tmux", "-S", str(socket), "display-message", "-p", "-t", "sh:0.0", "#{pane_id}"],
+            [
+                "tmux",
+                "-S",
+                str(socket),
+                "display-message",
+                "-p",
+                "-t",
+                "sh:0.0",
+                "#{pane_id}",
+            ],
             text=True,
         ).strip()
         time.sleep(0.2)
-        sh_surface = PaneSurface(TmuxPaneDriver(expected_commands=["claude"], socket=str(socket)))
-        res_sh = sh_surface.deliver(SessionRef("w", client="claude", pane=sh_pane), [_item("touch-nope")])
+        sh_surface = PaneSurface(
+            TmuxPaneDriver(expected_commands=["claude"], socket=str(socket))
+        )
+        res_sh = sh_surface.deliver(
+            SessionRef("w", client="claude", pane=sh_pane), [_item("touch-nope")]
+        )
         assert res_sh.state == "refused"
         assert "unexpected-pane-command" in (res_sh.cause or "")
         assert not shell_out.exists()
@@ -233,8 +282,12 @@ def test_real_tmux_refuses_shell_permission_prompt_and_draft_without_typing(tmp_
         perm_pane = _start_fake_pane(socket, perm_script, "perm")
         time.sleep(0.3)
         cmd_name = _pane_command(socket, perm_pane)
-        perm_surface = PaneSurface(TmuxPaneDriver(expected_commands=[cmd_name], socket=str(socket)))
-        res_perm = perm_surface.deliver(SessionRef("w", client="claude", pane=perm_pane), [_item("nope")])
+        perm_surface = PaneSurface(
+            TmuxPaneDriver(expected_commands=[cmd_name], socket=str(socket))
+        )
+        res_perm = perm_surface.deliver(
+            SessionRef("w", client="claude", pane=perm_pane), [_item("nope")]
+        )
         assert res_perm.state == "refused"
         assert not perm_received.exists()
 
@@ -253,8 +306,12 @@ def test_real_tmux_refuses_shell_permission_prompt_and_draft_without_typing(tmp_
         draft_pane = _start_fake_pane(socket, draft_script, "draft")
         time.sleep(0.3)
         draft_cmd = _pane_command(socket, draft_pane)
-        draft_surface = PaneSurface(TmuxPaneDriver(expected_commands=[draft_cmd], socket=str(socket)))
-        res_draft = draft_surface.deliver(SessionRef("w", client="claude", pane=draft_pane), [_item("nope")])
+        draft_surface = PaneSurface(
+            TmuxPaneDriver(expected_commands=[draft_cmd], socket=str(socket))
+        )
+        res_draft = draft_surface.deliver(
+            SessionRef("w", client="claude", pane=draft_pane), [_item("nope")]
+        )
         assert res_draft.state == "refused"
         assert "composer-has-draft" in (res_draft.cause or "")
         assert not draft_received.exists()
@@ -274,11 +331,18 @@ def test_real_tmux_refuses_shell_permission_prompt_and_draft_without_typing(tmp_
         ok_pane = _start_fake_pane(socket, ok_script, "okpane")
         time.sleep(0.3)
         ok_cmd = _pane_command(socket, ok_pane)
-        ok_surface = PaneSurface(TmuxPaneDriver(expected_commands=[ok_cmd], socket=str(socket)))
-        res_ok = ok_surface.deliver(SessionRef("w", client="claude", pane=ok_pane), [_item("wake-nonce-ok")])
+        ok_surface = PaneSurface(
+            TmuxPaneDriver(expected_commands=[ok_cmd], socket=str(socket))
+        )
+        res_ok = ok_surface.deliver(
+            SessionRef("w", client="claude", pane=ok_pane), [_item("wake-nonce-ok")]
+        )
         assert res_ok.state == "delivered"
         deadline = time.time() + 5.0
-        while (not ok_received.exists() or "wake-nonce-ok" not in ok_received.read_text(encoding="utf-8")) and time.time() < deadline:
+        while (
+            not ok_received.exists()
+            or "wake-nonce-ok" not in ok_received.read_text(encoding="utf-8")
+        ) and time.time() < deadline:
             time.sleep(0.05)
         assert ok_received.exists()
         assert "wake-nonce-ok" in ok_received.read_text(encoding="utf-8")
@@ -288,22 +352,23 @@ def test_real_tmux_refuses_shell_permission_prompt_and_draft_without_typing(tmp_
 
 def test_unverified_stage_clears_only_exact_own_text_and_leaves_foreign_draft():
     sent: list[list[str]] = []
-    capture_text = [
-        "Do you want to proceed?\n──────────\n❯ line one\n──────────\n"
-    ]
+    capture_text = ["Do you want to proceed?\n──────────\n❯ line one\n──────────\n"]
 
     def runner(argv, _timeout):
         if "display-message" in argv:
-            return subprocess.CompletedProcess(list(argv), 0, stdout="0\t0\tclaude\t/dev/pts/1\n", stderr="")
+            return subprocess.CompletedProcess(
+                list(argv), 0, stdout="0\t0\tclaude\t/dev/pts/1\n", stderr=""
+            )
         if "capture-pane" in argv:
-            return subprocess.CompletedProcess(list(argv), 0, stdout=capture_text[0], stderr="")
+            return subprocess.CompletedProcess(
+                list(argv), 0, stdout=capture_text[0], stderr=""
+            )
         sent.append(list(argv))
         return subprocess.CompletedProcess(list(argv), 0, stdout="", stderr="")
 
     driver = TmuxPaneDriver(
         expected_commands=["claude"],
         verify_timeout_s=0.05,
-        verify_poll_s=0.01,
         runner=runner,
     )
     session = SessionRef("w", client="claude", pane="%5")
@@ -323,8 +388,11 @@ def test_unverified_stage_clears_only_exact_own_text_and_leaves_foreign_draft():
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
-def test_real_tmux_wrapped_client_foreground_pgrp_and_80_col_midword_wrap(tmp_path: Path):
-    socket = tmp_path / "wrap-test.sock"
+def test_real_tmux_wrapped_client_foreground_pgrp_and_80_col_midword_wrap(
+    tmp_path: Path,
+    short_socket_dir: Path,
+):
+    socket = short_socket_dir / "wrap-test.sock"
     out_file = tmp_path / "wrapped-ok.txt"
     wrapper_script = tmp_path / "client_in_wrapper.py"
     wrapper_script.write_text(
@@ -338,24 +406,61 @@ def test_real_tmux_wrapped_client_foreground_pgrp_and_80_col_midword_wrap(tmp_pa
     # Launch through a shell wrapper (`sh -c "python ...; exec sh"`) in an 80-col pane
     shell_cmd = f"{sys.executable} {wrapper_script}; exec sh"
     subprocess.run(
-        ["tmux", "-S", str(socket), "new-session", "-d", "-x", "80", "-y", "24", "-s", "wrap", "sh", "-c", shell_cmd],
+        [
+            "tmux",
+            "-S",
+            str(socket),
+            "new-session",
+            "-d",
+            "-x",
+            "80",
+            "-y",
+            "24",
+            "-s",
+            "wrap",
+            "sh",
+            "-c",
+            shell_cmd,
+        ],
         check=True,
     )
     try:
         pane_id = subprocess.check_output(
-            ["tmux", "-S", str(socket), "display-message", "-p", "-t", "wrap:0.0", "#{pane_id}"],
+            [
+                "tmux",
+                "-S",
+                str(socket),
+                "display-message",
+                "-p",
+                "-t",
+                "wrap:0.0",
+                "#{pane_id}",
+            ],
             text=True,
         ).strip()
         time.sleep(0.4)
         tty = subprocess.check_output(
-            ["tmux", "-S", str(socket), "display-message", "-p", "-t", pane_id, "#{pane_tty}"],
+            [
+                "tmux",
+                "-S",
+                str(socket),
+                "display-message",
+                "-p",
+                "-t",
+                pane_id,
+                "#{pane_tty}",
+            ],
             text=True,
         ).strip()
         ps_out = subprocess.check_output(
             ["ps", "-t", tty.removeprefix("/dev/"), "-o", "stat=,comm="],
             text=True,
         )
-        fg_comms = [line.split(None, 1)[1].strip() for line in ps_out.splitlines() if len(line.split(None, 1)) == 2 and "+" in line.split(None, 1)[0]]
+        fg_comms = [
+            line.split(None, 1)[1].strip()
+            for line in ps_out.splitlines()
+            if len(line.split(None, 1)) == 2 and "+" in line.split(None, 1)[0]
+        ]
         py_comm = next(c for c in fg_comms if "python" in c)
         driver = TmuxPaneDriver(expected_commands=[py_comm], socket=str(socket))
         session = SessionRef("w", client="claude", pane=pane_id)
@@ -369,7 +474,10 @@ def test_real_tmux_wrapped_client_foreground_pgrp_and_80_col_midword_wrap(tmp_pa
         outcome = surface.deliver(session, [_item(long_payload)])
         assert outcome.state == "delivered"
         deadline = time.time() + 5.0
-        while (not out_file.exists() or long_payload not in out_file.read_text(encoding="utf-8")) and time.time() < deadline:
+        while (
+            not out_file.exists()
+            or long_payload not in out_file.read_text(encoding="utf-8")
+        ) and time.time() < deadline:
             time.sleep(0.05)
         assert long_payload in out_file.read_text(encoding="utf-8")
 
@@ -399,7 +507,6 @@ def test_verify_staged_requires_exact_match_and_refuses_concurrent_human_typing(
     driver = TmuxPaneDriver(
         expected_commands=["claude"],
         verify_timeout_s=0.05,
-        verify_poll_s=0.01,
         runner=runner,
     )
     session = SessionRef("w", client="claude", pane="%5")
@@ -407,3 +514,54 @@ def test_verify_staged_requires_exact_match_and_refuses_concurrent_human_typing(
     assert driver.last_send_cause == "pane-stage-unverified-foreign-draft-left"
     assert not any(cmd[-1] == "Enter" for cmd in sent)
     assert not any(cmd[-1] == "C-u" for cmd in sent)
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
+def test_given_a_slow_redraw_when_delivering_then_waits_for_pane_output(
+    tmp_path: Path, short_socket_dir: Path
+):
+    socket = short_socket_dir / "slow.sock"
+    received = tmp_path / "received.txt"
+    script = tmp_path / "slow.py"
+    script.write_text(
+        "import os, pathlib, sys, time, tty\n"
+        "tty.setraw(0)\n"
+        "frame = '\\033[H\\033[2J' + '─' * 20 + '\\r\\n❯ {}\\r\\n' + '─' * 20 + '\\r\\n'\n"
+        "os.write(1, frame.format('').encode())\n"
+        "typed = b''\n"
+        "while not typed.endswith(b'\\r'):\n"
+        "    typed += os.read(0, 4096)\n"
+        "    if not typed.endswith(b'\\r'):\n"
+        "        time.sleep(0.4)\n"
+        "        os.write(1, frame.format(typed.decode()).encode())\n"
+        f"part = pathlib.Path({str(received) + '.part'!r})\n"
+        "part.write_bytes(typed)\n"
+        f"part.rename({str(received)!r})\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    try:
+        pane = _start_fake_pane(socket, script, "slow")
+        time.sleep(0.3)
+        driver = TmuxPaneDriver(
+            expected_commands=[_pane_command(socket, pane)],
+            socket=str(socket),
+            verify_timeout_s=30.0,
+        )
+        started = time.monotonic()
+        outcome = PaneSurface(driver).deliver(
+            SessionRef("w", client="claude", pane=pane), [_item("slow-nonce")]
+        )
+        assert outcome.state == "delivered", outcome.cause
+        # Woken by the redraw, not by the verify timeout running out.
+        assert time.monotonic() - started < 10
+        deadline = time.time() + 5.0
+        while not received.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert b"slow-nonce" in received.read_bytes()
+        clients = subprocess.check_output(
+            ["tmux", "-S", str(socket), "list-clients"], text=True
+        )
+        assert clients == ""
+    finally:
+        subprocess.run(["tmux", "-S", str(socket), "kill-server"], check=False)

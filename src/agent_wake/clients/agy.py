@@ -146,7 +146,9 @@ class AgyCommandSurface:
         self.timeout = float(timeout)
 
     def deliver(self, session: SessionRef, items: Sequence[Item]) -> Delivery:
-        if self.receipts is not None and self.receipts.already_delivered(session, items):
+        if self.receipts is not None and self.receipts.already_delivered(
+            session, items
+        ):
             return Delivery("delivered", ref="receipt-cached")
         env = dict(os.environ)
         env["AGENT_WAKE_SESSION"] = session.slug
@@ -193,7 +195,9 @@ class AgyPaneSurface:
         self.receipts = receipts
 
     def deliver(self, session: SessionRef, items: Sequence[Item]) -> Delivery:
-        if self.receipts is not None and self.receipts.already_delivered(session, items):
+        if self.receipts is not None and self.receipts.already_delivered(
+            session, items
+        ):
             return Delivery("delivered", ref="receipt-cached")
         outcome = self._inner.deliver(session, items)
         if outcome.state == "delivered" and self.receipts is not None:
@@ -218,7 +222,9 @@ class AgyAdapter:
         )
         argv = config.get("deliver_command")
         self.command = (
-            AgyCommandSurface(argv, receipts=self.receipts) if argv is not None else None
+            AgyCommandSurface(argv, receipts=self.receipts)
+            if argv is not None
+            else None
         )
         tmux_bin = config.get("tmux_bin", "tmux")
         tmux_socket = config.get("tmux_socket")

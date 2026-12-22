@@ -425,4 +425,4 @@ def test_package_has_no_sampling_waits():
     paths = sorted(PACKAGE.rglob("*.py"))
     assert paths
     for path in paths:
-        assert not forbidden_nodes(path.read_text()), path
+        assert not forbidden_nodes(path.read_text(encoding="utf-8")), path

@@ -308,7 +308,7 @@ def resolve(
 
 def _resolve(default_path, overlay_file, override):
     try:
-        document = tomllib.loads(Path(default_path).read_text())
+        document = tomllib.loads(Path(default_path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         document = {}
     layers = {name: "default" for name in SELECTORS}
@@ -316,7 +316,8 @@ def _resolve(default_path, overlay_file, override):
     inputs = [("overlay", tomllib.loads(overlay.decode()) if overlay else {})]
     if override:
         try:
-            inputs.append(("environment", tomllib.loads(Path(override).read_text())))
+            text = Path(override).read_text(encoding="utf-8")
+            inputs.append(("environment", tomllib.loads(text)))
         except (OSError, ValueError):
             raise ValueError("invalid-wake-environment-config") from None
     for layer, values in inputs:

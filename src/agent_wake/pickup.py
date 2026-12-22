@@ -126,7 +126,7 @@ def due_identity(record: Mapping[str, Any]) -> str | None:
 
 
 class PickupObserver:
-    """Dispatcher job emitting one ``pickup-observe`` event per live session per interval."""
+    """Dispatcher job emitting one ``pickup-observe`` event per live session per observation period."""
 
     name = "pickup-observer"
     child = None
@@ -156,7 +156,11 @@ class PickupObserver:
     def step(self, _ready, now: float) -> None:
         if self.at is None or now < self.at:
             return
-        every = float(self.config().get("observe_every_seconds", DEFAULTS["observe_every_seconds"]))
+        every = float(
+            self.config().get(
+                "observe_every_seconds", DEFAULTS["observe_every_seconds"]
+            )
+        )
         bucket = str(int(now // every))
         events = [
             Event(
@@ -191,7 +195,9 @@ class PickupChannelProvider:
         if raw_cmd is not None and (
             not isinstance(raw_cmd, list)
             or not raw_cmd
-            or not all(isinstance(arg, str) and arg and "\0" not in arg for arg in raw_cmd)
+            or not all(
+                isinstance(arg, str) and arg and "\0" not in arg for arg in raw_cmd
+            )
         ):
             raise ValueError("invalid pickup state_command")
         self.state_command: tuple[str, ...] = tuple(raw_cmd) if raw_cmd else ()
@@ -217,7 +223,9 @@ class PickupChannelProvider:
             timeout_s=self.settings["read_timeout_seconds"],
         )
         workable = reading.get("workable", {})
-        admitted = reading.get("admitted") is True and int(workable.get("count") or 0) > 0
+        admitted = (
+            reading.get("admitted") is True and int(workable.get("count") or 0) > 0
+        )
         episode_seq = int(state.get("episode_seq") or 0)
         if not admitted:
             return ChannelRead(
@@ -256,7 +264,11 @@ class PickupChannelProvider:
                 },
             )
         top = workable.get("top")
-        top_id = str(top.get("id")) if isinstance(top, Mapping) and top.get("id") else "ready"
+        top_id = (
+            str(top.get("id"))
+            if isinstance(top, Mapping) and top.get("id")
+            else "ready"
+        )
         new_deliveries = deliveries + 1
         item = {
             "source": "pickup",

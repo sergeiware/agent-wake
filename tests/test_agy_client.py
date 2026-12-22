@@ -84,7 +84,9 @@ def test_agy_pane_surface_records_receipt_and_skips_duplicate_send(tmp_path: Pat
             if staged[0]:
                 out = '──────────\n> Pending items for this session: - "mail": "m-dup"\n──────────\n'
             else:
-                out = "──────────\n> Auto mode: edits (shift+tab to cycle)\n──────────\n"
+                out = (
+                    "──────────\n> Auto mode: edits (shift+tab to cycle)\n──────────\n"
+                )
             return subprocess.CompletedProcess(list(argv), 0, stdout=out, stderr="")
         if "-l" in argv:
             staged[0] = True
@@ -95,7 +97,6 @@ def test_agy_pane_surface_records_receipt_and_skips_duplicate_send(tmp_path: Pat
         expected_commands=["agy"],
         client_kind="agy",
         verify_timeout_s=0.1,
-        verify_poll_s=0.01,
         runner=runner,
     )
     receipts = AgyReceiptStore(tmp_path)
@@ -115,10 +116,7 @@ def test_agy_pane_surface_records_receipt_and_skips_duplicate_send(tmp_path: Pat
 def test_fallback_status_discovers_agy_entry_point(tmp_path: Path, capsys):
     cfg = tmp_path / "agent-wake.toml"
     cfg.write_text(
-        '[fallback]\n'
-        '[fallback.sessions.agy-worker]\n'
-        'client = "agy"\n'
-        'pane = "%2"\n',
+        '[fallback]\n[fallback.sessions.agy-worker]\nclient = "agy"\npane = "%2"\n',
         encoding="utf-8",
     )
     rc = cli.main(
@@ -131,8 +129,8 @@ def test_fallback_status_discovers_agy_entry_point(tmp_path: Path, capsys):
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
-def test_agy_pane_surface_real_tmux_delivery(tmp_path: Path):
-    socket = tmp_path / "agy-wake-test.sock"
+def test_agy_pane_surface_real_tmux_delivery(tmp_path: Path, short_socket_dir: Path):
+    socket = short_socket_dir / "agy-wake-test.sock"
     out_file = tmp_path / "received.txt"
     script = tmp_path / "agy_fake.py"
     script.write_text(
@@ -144,7 +142,17 @@ def test_agy_pane_surface_real_tmux_delivery(tmp_path: Path):
         encoding="utf-8",
     )
     subprocess.run(
-        ["tmux", "-S", str(socket), "new-session", "-d", "-s", "agywake", sys.executable, str(script)],
+        [
+            "tmux",
+            "-S",
+            str(socket),
+            "new-session",
+            "-d",
+            "-s",
+            "agywake",
+            sys.executable,
+            str(script),
+        ],
         check=True,
     )
     try:
