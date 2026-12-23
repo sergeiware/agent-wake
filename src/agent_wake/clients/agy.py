@@ -52,7 +52,7 @@ class AgyReceiptStore:
             "generation": session.generation,
             "source": item["source"],
             "item_id": item["item_id"],
-            "revision": item["revision"],
+            "revision": item.get("revision", ""),
         }
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(encoded).hexdigest()
@@ -122,7 +122,7 @@ class AgyReceiptStore:
                     "session_id": session.session_id,
                     "source": item["source"],
                     "item_id": item["item_id"],
-                    "revision": item["revision"],
+                    "revision": item.get("revision", ""),
                 },
             )
 

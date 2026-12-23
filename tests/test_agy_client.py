@@ -12,7 +12,12 @@ from pathlib import Path
 import pytest
 
 from agent_wake import cli
-from agent_wake.clients.agy import AgyAdapter, AgyPaneSurface, AgyReceiptStore
+from agent_wake.clients.agy import (
+    AgyAdapter,
+    AgyCommandSurface,
+    AgyPaneSurface,
+    AgyReceiptStore,
+)
 from agent_wake.clients.tmux import TmuxPaneDriver
 from agent_wake.targets import SessionRef
 
@@ -200,3 +205,25 @@ def test_agy_pane_surface_real_tmux_delivery(tmp_path: Path, short_socket_dir: P
         assert "agy-nonce-99" in out_file.read_text(encoding="utf-8")
     finally:
         subprocess.run(["tmux", "-S", str(socket), "kill-server"], check=False)
+
+
+def test_agy_command_surface_delivers_standard_item_without_revision(
+    tmp_path: Path,
+) -> None:
+    store = AgyReceiptStore(tmp_path)
+    surface = AgyCommandSurface([sys.executable, "-c", "print('ok')"], receipts=store)
+    session = SessionRef("worker", client="agy")
+    item = {
+        "schema": "agent-wake/item/1",
+        "source": "git-inbox",
+        "item_id": "msg-1",
+        "created_at": None,
+        "observed_at": "2026-12-23T01:00:00+00:00",
+        "deadline": "2026-12-23T01:05:00+00:00",
+    }
+    first = surface.deliver(session, [item])
+    assert first.state == "delivered"
+    assert first.ref == "ok"
+    second = surface.deliver(session, [item])
+    assert second.state == "delivered"
+    assert second.ref == "receipt-cached"
