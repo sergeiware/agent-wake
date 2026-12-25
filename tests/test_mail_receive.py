@@ -1,0 +1,499 @@
+"""The receiver: what it hands over, when, and how it survives a kill or a lost server."""
+
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+from mail_stand_ins import (
+    Claude,
+    age_attempts,
+    command_environment,
+    eventually,
+)
+
+from agent_wake.events import write_record
+from agent_wake.liveness import _ps_start, exit_handle, process_start
+from agent_wake.mail import doors
+from agent_wake.mail.doors import Look, Sent, State
+from agent_wake.mail.receive import Receiver, next_look, serve
+from agent_wake.mail.store import Address, Message
+from agent_wake.waiting import wait_readable
+
+pytest.importorskip("psycopg")
+
+
+class FakeDoor:
+    """Takes every message unless told to refuse, and shows it unless told not to."""
+
+    def __init__(self):
+        self.sent, self.refuse, self.shows = [], set(), True
+        self.otherwise = Look(State.QUEUED)
+        self.seen, self.learned = set(), None
+
+    def send(self, session, message):
+        self.sent.append((session.name, message.id))
+        if session.name in self.refuse:
+            return Sent(False, "no thanks")
+        if self.shows:
+            self.seen.add(message.id)
+        return Sent(True, session_id=self.learned)
+
+    def look(self, _session, message):
+        return Look(State.SEEN) if message.id in self.seen else self.otherwise
+
+    def unseen(self):
+        return {one for _, one in self.sent} - self.seen
+
+
+class Clock:
+    ahead = 0
+
+    def __call__(self):
+        return self.ahead
+
+
+@pytest.fixture
+def host(database, records, process):
+    """Host b with a receiver that the test runs round by round."""
+
+    class Host:
+        door, clock = FakeDoor(), Clock()
+
+        def __init__(self):
+            self.store = database.store("host-b")
+            self.restart()
+
+        def restart(self):
+            self.receiver = Receiver(
+                self.store, records, {"claude": self.door}, clock=self.clock
+            )
+
+        def session(self, name):
+            child = process()
+            records.up(name, "claude", child.pid)
+            return child
+
+        def send(self, *names, subject="s"):
+            rows = [
+                Message(uuid4(), "bob", "host-b", name, subject, "b") for name in names
+            ]
+            return [one.id for one in self.store.send(rows)]
+
+        def round(self):
+            return self.receiver.round()
+
+        def state(self, name):
+            query = "SELECT state FROM mail.sessions WHERE name = %s"
+            [(state,)] = database.admin(query, name)
+            return state
+
+        def age(self, seconds):
+            age_attempts(database, seconds)
+
+        def delivered(self):
+            rows = database.admin(
+                "SELECT id FROM mail.messages WHERE delivered_at IS NOT NULL ORDER BY seq"
+            )
+            return [one for (one,) in rows]
+
+    built = Host()
+    yield built
+    built.receiver.close()
+    built.store.connection.close()
+
+
+class Stopped(BaseException):
+    pass
+
+
+@contextmanager
+def serving(cluster, records, door, before_first_read=lambda: None):
+    """The real loop in a thread, on its own connections."""
+    stores, stopping = [], threading.Event()
+
+    def connect():
+        if stopping.is_set():
+            raise Stopped
+        store = cluster.store("host-b")
+        listen = store.listen
+
+        def listen_then():
+            listen()
+            before_first_read()
+
+        store.listen = listen_then
+        stores.append(store)
+        return store
+
+    def run():
+        with pytest.raises(Stopped):
+            serve(connect, records, {"claude": door})
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stopping.set()
+        for store in stores:
+            if not store.connection.closed:
+                with socket.socket(fileno=os.dup(store.connection.fileno())) as wire:
+                    wire.shutdown(socket.SHUT_RDWR)
+        thread.join(40)
+        assert not thread.is_alive()
+
+
+def test_given_mail_sent_between_listen_and_the_first_read_when_serving_then_delivered(
+    host,
+    records,
+    database,
+):
+    host.session("bob")
+    host.round()
+
+    with serving(database, records, host.door, lambda: host.send("bob")):
+        eventually(host.delivered)
+
+
+def test_given_mail_sent_while_the_waiting_rows_are_read_when_waiting_then_no_bell_is_lost(
+    host, monkeypatch
+):
+    host.session("bob")
+    host.round()
+    host.store.listen()
+    read = host.store._rows
+
+    def read_then_mail(*arguments):
+        rows = read(*arguments)
+        monkeypatch.setattr(host.store, "_rows", read)
+        host.send("bob")  # On the same connection, so its bell comes with the answer.
+        return rows
+
+    monkeypatch.setattr(host.store, "_rows", read_then_mail)
+    assert host.round() is None
+
+    begin = time.monotonic()
+    host.store.wait_for_change([], 10)
+
+    assert time.monotonic() - begin < 5
+
+
+def test_given_a_server_restart_when_mail_follows_then_the_same_receiver_delivers_it(
+    host,
+    records,
+    database,
+):
+    host.session("bob")
+    host.round()
+    with serving(database, records, host.door):
+        [first] = host.send("bob")
+        eventually(lambda: host.delivered() == [first])
+
+        database.stop()
+        database.start()
+        with database.store("host-b") as store:
+            row = Message(uuid4(), "bob", "host-b", "bob", "s", "b")
+            store.send([row])
+            eventually(lambda: host.delivered() == [first, row.id])
+
+
+def test_given_a_stopped_session_when_its_record_appears_then_its_mail_arrives(
+    host,
+    records,
+    database,
+):
+    first = host.session("bob")
+    host.round()
+    with serving(database, records, host.door):
+        [earlier] = host.send("bob")
+        eventually(lambda: host.delivered() == [earlier])
+        # The end of a process rings nothing, so the receiver watches for it.
+        first.kill()
+        first.wait()
+        eventually(lambda: host.state("bob") == "down")
+        [message] = host.send("bob")
+        assert len(host.door.sent) == 1
+
+        host.session("bob")
+
+        eventually(lambda: host.delivered() == [earlier, message])
+
+
+def test_given_a_reused_process_id_when_a_round_runs_then_it_is_not_the_session(
+    host,
+    records,
+):
+    host.session("bob")
+    host.round()
+    [message] = host.send("bob")
+    session = records.get("bob")
+    stale = {**vars(session), "pid_started": session.pid_started - 1000}
+    write_record(records.folder / "bob.json", stale)
+    host.round()
+
+    assert host.door.sent == [] and host.state("bob") == "down"
+    write_record(records.folder / "bob.json", vars(session))
+    host.round()
+    assert host.delivered() == [message]
+
+
+def test_given_a_door_that_refuses_when_others_have_mail_then_it_costs_them_one_call(
+    host,
+):
+    host.session("ann")
+    host.session("bob")
+    host.round()
+    host.door.refuse = {"ann"}
+    held = host.send(*["ann"] * 40)
+    [other] = host.send("bob")
+
+    wait = host.round()
+
+    assert host.door.sent == [("ann", held[0]), ("bob", other)]
+    assert host.delivered() == [other]
+    for expected in (5, 15, 60, 300, 300):
+        assert wait == pytest.approx(expected)
+        calls = len(host.door.sent)
+        host.round()
+        assert len(host.door.sent) == calls, "the whole session waits, not one message"
+        host.clock.ahead += expected
+        wait = host.round()
+        assert len(host.door.sent) == calls + 1
+    host.door.refuse, host.door.sent = set(), []
+    host.clock.ahead += 300
+    while len(host.delivered()) < 41:
+        host.round()
+    assert host.door.sent == [("ann", one) for one in held], "in order"
+
+
+def test_given_forty_messages_when_a_session_shows_none_then_five_are_under_way(host):
+    host.session("ann")
+    host.round()
+    host.door.shows = False
+    messages = host.send(*["ann"] * 40)
+
+    host.round()
+    assert [one for _, one in host.door.sent] == messages[:5]
+    while len(host.delivered()) < 40:
+        host.door.seen.update(sorted(host.door.unseen(), key=str)[:2])
+        host.age(60)
+        host.round()
+        assert len(host.door.unseen()) <= 5
+
+    assert [one for _, one in host.door.sent] == messages, "each went out exactly once"
+
+
+def test_given_a_session_busy_for_two_hours_when_mailed_then_handed_over_once(
+    host, database, monkeypatch
+):
+    host.session("ann")
+    host.round()
+    host.door.shows, host.door.otherwise = False, Look(State.QUEUED, busy=True)
+    [message] = host.send("ann")
+    host.round()
+    # Two hours pass for the message and for the process alike.
+    hours = 7200
+    now = time.time()
+    monkeypatch.setattr(doors.time, "time", lambda: now + hours)
+    database.admin("UPDATE mail.messages SET created_at = now() - interval '2 hours'")
+    host.age(hours)
+    host.round()
+
+    assert host.door.sent == [("ann", message)]
+    [row] = [one for one in host.store.health() if one.host == "host-b"]
+    assert (row.waiting_for, row.held_for) == (None, "ann")
+
+    host.door.otherwise = Look(State.ABSENT)
+    host.age(60)
+    host.round()
+    assert host.door.sent == [("ann", message)] * 2
+
+
+def test_given_messages_that_always_vanish_when_hours_pass_then_the_copies_grow_rare(
+    host, monkeypatch
+):
+    """A client's new release may record messages in a way that no door can read."""
+    host.session("ann")
+    host.round()
+    host.door.shows, host.door.otherwise = False, Look(State.ABSENT)
+    host.send("ann")
+    clock = [time.time()]
+    monkeypatch.setattr(doors.time, "time", lambda: clock[0])
+
+    host.round()
+    for _ in range(120):
+        clock[0] += 60
+        host.age(60)
+        host.round()
+
+    assert len(host.door.sent) == 5  # After 0, 1, 6, 31 and 91 minutes.
+
+
+def test_given_a_conversation_that_cannot_be_read_when_time_passes_then_nothing_is_resent(
+    host, monkeypatch
+):
+    host.session("ann")
+    host.round()
+    host.door.shows = False
+    host.send("ann")
+    host.round()
+
+    def broken(*_):
+        raise OSError("unreadable")
+
+    host.door.look = broken
+    now = time.time()
+    monkeypatch.setattr(doors.time, "time", lambda: now + 7200)
+    host.age(7200)
+    host.round()
+
+    assert len(host.door.sent) == 1
+
+
+def test_given_a_session_restarts_with_a_taken_message_when_seen_nowhere_then_resent(
+    host,
+):
+    host.session("ann")
+    host.round()
+    host.door.shows = False
+    [message] = host.send("ann")
+    host.round()
+
+    host.age(30)
+    host.session("ann")
+    host.door.shows, host.door.otherwise = True, Look(State.ABSENT)
+    host.round()
+
+    assert host.door.sent == [("ann", message)] * 2
+    assert host.delivered() == [message]
+
+
+def test_given_a_door_that_learns_the_session_id_when_sent_then_the_record_keeps_it(
+    host,
+    records,
+):
+    host.session("ann")
+    assert records.get("ann").session_id is None
+    host.door.learned = "abc"
+    host.round()
+    host.send("ann")
+    host.round()
+
+    assert records.get("ann").session_id == "abc"
+    records.up("ann", "claude", records.get("ann").pid, pane="%1")
+    assert (records.get("ann").session_id, records.get("ann").pane) == ("abc", "%1")
+
+
+def test_given_a_client_without_a_door_when_mailed_then_the_reason_is_on_the_message(
+    host,
+    records,
+    process,
+):
+    records.up("ann", "other", process().pid)
+    host.round()
+    host.send("ann")
+    host.round()
+
+    [message] = host.store.waiting()
+    assert message.last_error == "no door is configured for client other"
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="needs Unix sockets")
+@pytest.mark.parametrize("shown", [True, False], ids=["shown", "not-shown"])
+def test_given_the_receiver_is_killed_after_handing_over_when_restarted_then_no_loss(
+    database,
+    records,
+    process,
+    short_socket_dir,
+    tmp_path,
+    shown,
+):
+    child = process()
+    claude = Claude(short_socket_dir, tmp_path / "claude", child.pid)
+    claude.reads = shown
+    records.up("bob", "claude", child.pid)
+    environment = command_environment(
+        tmp_path, database.dsn("login_b"), f'[claude]\nhome = "{claude.home}"\n'
+    )
+
+    def receive():
+        return subprocess.Popen(
+            [sys.executable, "-m", "agent_wake", "receive"], env=environment
+        )
+
+    receiver = receive()
+    claude.on_line = lambda: os.kill(receiver.pid, signal.SIGKILL)
+    try:
+        eventually(lambda: database.admin("SELECT 1 FROM mail.sessions"))
+        with database.store("host-b") as store:
+            store.send([Message(uuid4(), "bob", "host-b", "bob", "s", "b")])
+        receiver.wait(20)
+        assert len(claude.lines) == 1
+        done = "SELECT count(*) FROM mail.messages WHERE delivered_at IS NOT NULL"
+        assert database.admin(done) == [(0,)] or shown
+
+        claude.on_line, claude.reads = None, True
+        # The first attempt now belongs to the time before this process: a lost queue.
+        age_attempts(database, 700)
+        receiver = receive()
+        eventually(lambda: database.admin(done) == [(1,)])
+        second = subprocess.run(
+            [sys.executable, "-m", "agent_wake", "receive"],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert second.returncode == 1 and "another receiver" in second.stderr
+    finally:
+        receiver.kill()
+        receiver.wait()
+        claude.close()
+
+    assert len(claude.lines) == (1 if shown else 2)
+    if not shown:
+        assert claude.lines[0] == claude.lines[1]
+
+
+def test_given_a_running_process_when_it_ends_then_its_start_and_exit_are_known(
+    process,
+):
+    child = process()
+    assert abs(process_start(child.pid) - datetime.now(UTC).timestamp()) < 10
+    if os.name != "nt":  # The way macOS is asked works on Linux as well.
+        assert abs(_ps_start(child.pid) - process_start(child.pid)) < 5
+    handle = exit_handle(child.pid)
+    if handle is None:
+        pytest.skip("this OS has no descriptor for a process exit")
+    assert wait_readable([handle], 0) == []
+    child.kill()
+    assert wait_readable([handle], 10) == [handle]
+    assert process_start(child.pid) is None  # A zombie does not run.
+    handle.close()
+    child.wait()
+    assert process_start(child.pid) is None and exit_handle(child.pid) is None
+
+
+def test_given_an_attempt_when_it_ages_then_the_looks_thin_out_to_one_a_minute():
+    ages, age = [], 0
+    while len(ages) < 8:
+        age = next_look(age)
+        ages.append(age)
+
+    assert ages == [1, 2, 5, 15, 60, 120, 180, 240]
+
+
+def test_given_an_address_when_parsed_then_only_name_at_host_is_one():
+    assert Address.parse("bob@host-b") == Address("bob", "host-b")
+    for text in ("bob", "@host", "bob@", "a@b@c", "../x@h"):
+        with pytest.raises(ValueError):
+            Address.parse(text)
