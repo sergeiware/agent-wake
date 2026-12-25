@@ -620,7 +620,13 @@ def test_given_the_receiver_is_killed_after_handing_over_when_restarted_then_no_
         # The first attempt now belongs to the time before this process: a lost queue.
         age_attempts(database, 700)
         receiver = receive()
-        eventually(lambda: database.admin(done) == [(1,)])
+        try:
+            eventually(lambda: database.admin(done) == [(1,)])
+        except AssertionError:
+            print("DIAG rows", database.admin("SELECT attempts, attempted_at, delivered_at, last_error, queued_at, now() FROM mail.messages"))
+            print("DIAG lines", len(claude.lines), "poll", receiver.poll())
+            print("DIAG transcript", claude.transcript.read_text()[-1500:])
+            raise
         second = subprocess.Popen(
             [sys.executable, "-m", "agent_wake", "receive"],
             env=environment | {"XDG_STATE_HOME": str(tmp_path / "elsewhere")},
