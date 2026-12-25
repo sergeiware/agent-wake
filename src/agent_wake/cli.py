@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import __version__, fallback, pickup, service
 from .events import Event, write_record
+from .mail import cli as mail_cli
 from .targets import SessionTarget, safe_identity
 
 #: An event kind, as the ``agent-wake/intake/1`` record spells its kind field.
@@ -40,6 +41,7 @@ def _parser():
     service.add_parser(commands)
     fallback._add_parser(commands)
     pickup.add_parser(commands)
+    mail_cli.add_parsers(commands)
     return parser, events
 
 
@@ -68,6 +70,8 @@ def main(argv=None):
     if args.command is None:
         parser.print_help(sys.stderr)
         return 2
+    if hasattr(args, "run"):
+        return mail_cli.run(args)
     if args.command == "service":
         return service.run(args)
     if args.command == "fallback":
