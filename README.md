@@ -223,6 +223,41 @@ identifiers stable across paths so the receipt
 suppresses later fallback delivery. Journal causes and queue references should be safe
 to retain in local diagnostics.
 
+## The Pi door
+
+`src/agent_wake/clients/pi_door.ts` is a Pi extension that lets a program on the same host hand
+an idle Pi session a message, without typing into its terminal. It runs on Linux and macOS.
+Set `AGENT_WAKE_SESSION` to the session's launch name (letters, digits, `_` and `-`) and load
+the file:
+
+```sh
+AGENT_WAKE_SESSION=session-a pi --extension pi_door.ts
+```
+
+The session listens on `${XDG_STATE_HOME:-~/.local/state}/agent-wake/pi/session-a.sock`, mode
+0600. Without the variable, or in Pi's print and JSON modes, the extension does nothing. If a
+running session already uses the name, the new one shows an error and opens no door.
+
+Each connection carries one JSON line and gets one back, without waiting for the model:
+
+```sh
+$ echo '{"id":"msg-1","text":"The build finished."}' | nc -U .../agent-wake/pi/session-a.sock
+{"accepted":true,"reason":"started","session_id":"01a2ab0e-..."}
+```
+
+| `accepted` | `reason` | Meaning |
+|---|---|---|
+| true | `started` | The session was idle and starts a turn with the text |
+| true | `queued` | A turn is running; the text follows it. Pressing Escape drops it |
+| true | `duplicate` | This session already has the id; nothing was sent |
+| false | `invalid-json`, `invalid-id`, `invalid-text`, `too-large`, `timeout`, `pi-error` | Nothing was sent |
+
+`session_id` is Pi's id for the session. The message is in that session's transcript as a
+`custom_message` entry with `customType` `agent-wake` and the id in `details.id`. That entry is
+the proof of delivery and the only record the door relies on, so an id is known per Pi
+session: sending it again after `/new` delivers it again. The text is given to the model as a
+message and never runs as a Pi command.
+
 ## The intake record contract, `agent-wake/intake/1`
 
 Hooks raise lifecycle events by dropping one small file into an intake directory, which
