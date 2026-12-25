@@ -1,0 +1,56 @@
+[1mhost-a$ agent-wake --help[0m
+usage: agent-wake [-h] [--version] COMMAND ...
+
+Route events to AI coding sessions and wake them.
+
+positional arguments:
+  COMMAND
+    events    write event records
+    service   show, start or watch the per-host wake service
+    fallback  run or inspect per-host fallback
+    pickup    inspect ready backlog pickup state for an idle session
+    send      store a message for a session, body on standard input
+    done      report that a message has been handled
+    close     finish a message that cannot be delivered
+    inbox     list a session's open messages
+    sent      list a session's sent messages and what became of them
+    health    the oldest undelivered message on each host
+    session   write or retire a session record
+    receive   hand this host's messages to its sessions, until stopped
+
+options:
+  -h, --help  show this help message and exit
+  --version   show program's version number and exit
+[exit 0]
+
+[1mhost-a$ agent-wake send --help[0m
+usage: agent-wake send [-h] --to NAME@HOST --subject SUBJECT [--from SENDER] [--work]
+                       [--reply-to ID] [--origin NAME@HOST] [--id ID] [--json]
+
+store a message for a session, body on standard input
+
+options:
+  -h, --help          show this help message and exit
+  --to NAME@HOST
+  --subject SUBJECT
+  --from SENDER       default: the session in AGENT_WAKE_SESSION
+  --work              ask for a report when done
+  --reply-to ID
+  --origin NAME@HOST  who wrote it, when you only pass it on
+  --id ID             repeat an earlier send with its id
+  --json
+[exit 0]
+
+[1mhost-a$ agent-wake session --help[0m
+usage: agent-wake session [-h] ACTION ...
+
+write or retire a session record
+
+positional arguments:
+  ACTION
+    up        record the process that runs a session
+    retire    close a name for new mail
+
+options:
+  -h, --help  show this help message and exit
+[exit 0]

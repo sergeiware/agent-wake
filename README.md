@@ -39,7 +39,8 @@ uv sync
 uv run agent-wake --version
 ```
 
-The only runtime dependency is `pywin32`, and only on Windows.
+The only runtime dependency is `pywin32`, and only on Windows. The mail commands need the
+extra `agent-wake[mail]`, which adds the PostgreSQL driver and a websocket client.
 
 ## Commands
 
@@ -53,6 +54,7 @@ The only runtime dependency is `pywin32`, and only on Windows.
 | `agent-wake fallback run --root DIR [--once]` | Start fallback for the host, or process one round and exit. |
 | `agent-wake fallback status --root DIR` | Print event-path health, pause and delivery coverage without reading a channel. |
 | `agent-wake pickup check --session SLUG [--config PATH] [--json]` | Inspect ready backlog pickup eligibility and backoff cadence for an idle session. |
+| `agent-wake send`, `done`, `close`, `inbox`, `sent`, `health`, `session`, `receive` | Messages between sessions on several hosts. See [Mail](#mail-between-hosts). |
 
 `events write` lets a shell script raise an event without importing Python. It writes the
 record atomically (a staged file, `fsync`, then a rename into place) as
@@ -222,6 +224,70 @@ the event path with the same `source` and `item_id` in its `detail`. Keep these
 identifiers stable across paths so the receipt
 suppresses later fallback delivery. Journal causes and queue references should be safe
 to retain in local diagnostics.
+
+## Mail between hosts
+
+Sessions on several hosts can send each other messages through one PostgreSQL table. This is
+new and not in a release yet.
+
+```sh
+$ agent-wake send --to bob@host-b --subject "schema change landed" --work < note.txt
+3f2a9c1e-5b0d-4c47-9a55-0d6c1f6f2b11 bob@host-b
+```
+
+| Exit of `send` | Meaning |
+|---|---|
+| 0 | Stored. Prints an id and address for each recipient, and says so if a session is not running. |
+| 2 | Refused, with the reason and the known sessions on that host. |
+| 3 | Not confirmed after 30 seconds. Prints "not sent", or "it may be stored" if the connection died in the commit. Sending again with the printed `--id` never makes a second copy. |
+
+One `agent-wake receive` runs on each host. It hands every waiting message to its session
+and marks it delivered once the text is in that session's own conversation. It hands a
+message over again only when the client can no longer have it: the session was idle for a
+minute without a trace of it, or, for Claude Code, was started again.
+
+| Command | What it does |
+|---|---|
+| `agent-wake session up NAME --client CLIENT --pid PID [--session-id ID]` | Written by whatever launches a session. The session counts as running while that process lives. |
+| `agent-wake session retire NAME` | Closes a name for new mail. Refuses, with a list, while mail still waits for it. |
+| `agent-wake inbox [--all]`, `agent-wake sent` | A session's messages, with their text if `--json` is given. The session's name comes from `AGENT_WAKE_SESSION` or `--name`. |
+| `agent-wake done ID [--result TEXT]` | The session has handled the message. |
+| `agent-wake close ID --reason TEXT` | Finishes a message that cannot be delivered. |
+| `agent-wake health` | For each host: whether its receiver is connected, and its oldest waiting and held message. |
+
+Claude Code is reached through the message socket of its session, and needs
+`"crossSessionInbound": "accept"` in the user settings if it skips permission prompts. Codex
+is reached through `codex queue` and its app server. Nothing is typed into a terminal.
+
+To set it up:
+
+1. Create a database named `mail`, and run
+   [`schema.sql`](src/agent_wake/mail/schema.sql) in it as its owner.
+2. Add one login per host. The login decides which host a sender is, so it cannot be faked:
+
+   ```sql
+   CREATE ROLE mail_host_a LOGIN IN ROLE mail_host;
+   ALTER ROLE mail_host_a SET statement_timeout = '10s';
+   ALTER ROLE mail_host_a SET idle_in_transaction_session_timeout = '10s';
+   INSERT INTO mail.hosts (host, login) VALUES ('host-a', 'mail_host_a');
+   ```
+
+   Keep both timeouts. They free a message id that a broken connection still holds.
+3. On each host, add the `agent-wake` service to `~/.pg_service.conf`, like
+   [this example](examples/pg_service.conf), and run `agent-wake receive`.
+
+`agent-wake/mail.toml` in the user's config folder is optional:
+
+```toml
+database = "service=agent-wake"   # any libpq connection string
+
+[codex]
+command = ["codex"]
+# app_server = "~/.codex/app-server-control/app-server-control.sock"
+
+[claude]
+# home = "~/.claude"
+```
 
 ## The intake record contract, `agent-wake/intake/1`
 

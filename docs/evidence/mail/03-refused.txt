@@ -1,0 +1,27 @@
+[1mhost-a$ echo "hi" | agent-wake send --to bib@host-b --subject hello[0m
+agent-wake: refused: there is no such session
+  known session: bob@host-b
+  known session: dan@host-b
+[exit 2]
+
+[1mhost-a$ echo "hi" | agent-wake send --to bob --subject hello[0m
+usage: agent-wake send [-h] --to NAME@HOST --subject SUBJECT [--from SENDER] [--work]
+                       [--reply-to ID] [--origin NAME@HOST] [--id ID] [--json]
+agent-wake send: error: argument --to: 'bob' is not NAME@HOST
+[exit 2]
+
+[1mhost-a$ echo "hi" | agent-wake send --to bob@host-b --subject hello --origin me[0m
+agent-wake: refused: the origin is not NAME@HOST
+[exit 2]
+
+[1mhost-a$ echo "different text" | agent-wake send --to bob@host-b --subject other --id 0061d6a5-0896-4330-9a6b-8f43c95e89d3[0m
+agent-wake: refused: id 0061d6a5-0896-4330-9a6b-8f43c95e89d3 already belongs to another message
+[exit 2]
+
+[1mhost-a$ agent-wake done 0061d6a5-0896-4330-9a6b-8f43c95e89d3[0m
+agent-wake: refused: no message 0061d6a5-0896-4330-9a6b-8f43c95e89d3 was sent to this host
+[exit 2]
+
+[1mhost-b$ agent-wake receive[0m
+agent-wake: another receiver is running on this host
+[exit 1]

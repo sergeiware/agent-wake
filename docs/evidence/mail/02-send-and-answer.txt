@@ -1,0 +1,29 @@
+[1mhost-b$ agent-wake session up bob --client claude --pid 3079516[0m
+[exit 0]
+
+[1mhost-b$ agent-wake session up dan --client other --pid 3079517[0m
+[exit 0]
+
+[1mhost-a$ echo "please check the migration" | agent-wake send --to bob@host-b --subject "schema change" --work[0m
+0061d6a5-0896-4330-9a6b-8f43c95e89d3 bob@host-b
+[exit 0]
+
+[1mhost-b$ agent-wake inbox[0m
+0061d6a5-0896-4330-9a6b-8f43c95e89d3 from ann@host-a  delivered  schema change
+[exit 0]
+
+[1mhost-b$ agent-wake done 0061d6a5-0896-4330-9a6b-8f43c95e89d3 --result "checked"[0m
+[exit 0]
+
+[1mhost-b$ agent-wake inbox[0m
+[exit 0]
+
+[1mhost-a$ agent-wake sent[0m
+0061d6a5-0896-4330-9a6b-8f43c95e89d3 to bob@host-b  finished  schema change
+[exit 0]
+
+[1mhost-a$ agent-wake health[0m
+host-a  ok  receiver connected
+host-b  ok  receiver connected
+host-c  LATE  NO RECEIVER
+[exit 0]
