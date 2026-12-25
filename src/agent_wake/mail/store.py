@@ -134,6 +134,12 @@ def _bound_silence_on_macos(connection):
             wire.setsockopt(socket.IPPROTO_TCP, *TCP_RXT_CONNDROPTIME)
 
 
+#: The server gives up a receiver that vanished, and with it its lock, in 85 seconds.
+SERVER_LIMITS = {
+    "tcp_keepalives_idle": "10",
+    "tcp_keepalives_count": "2",
+    "tcp_user_timeout": "30000",
+}
 #: The name by which ``mail.health()`` recognizes a connected receiver.
 RECEIVER = "agent-wake-receiver"
 
@@ -256,10 +262,23 @@ class PostgresStore:
     # Receiving
 
     def listen(self):
-        """Become this host's receiver, which ``health`` shows as connected."""
+        """Become this host's one receiver, which ``health`` shows as connected.
+
+        The server drops the lock with the connection, so it cannot outlive a receiver.
+        """
         from psycopg import sql
 
         with _database():
+            for name, value in SERVER_LIMITS.items():
+                self.connection.execute(
+                    "SELECT set_config(%s, %s, false)", (name, value)
+                )
+            [alone] = self.connection.execute(
+                "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))",
+                (f"{RECEIVER} {self.host}",),
+            ).fetchone()
+            if not alone:
+                raise Unavailable(f"another receiver is connected for {self.host}")
             self.connection.execute("SELECT mail.receiver_connected()")
             self.connection.execute(
                 sql.SQL("LISTEN {}").format(sql.Identifier(f"mail_{self.host}"))
@@ -319,7 +338,8 @@ class PostgresStore:
         )
 
     def refused(self, id, error: str):
-        self._mark("last_error = %s", id, error[:500])
+        storable = error.replace("\0", "").encode("utf-8", "replace").decode()
+        self._mark("last_error = %s, queued_at = NULL", id, storable[:500])
 
     def queued(self, id, busy: bool):
         self._mark("queued_at = CASE WHEN %s THEN now() END", id, busy)

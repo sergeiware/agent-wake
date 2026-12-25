@@ -159,6 +159,8 @@ class Claude:
         self.home, self.pid, self.session_id = Path(home), pid, str(uuid4())
         self.path = str(Path(folder) / f"{pid}.sock")
         self.lines, self.reads, self.on_line = [], True, None
+        #: The client's limit, for a test that sets ``clock``: 30, and one more per 2 s.
+        self.clock, self.allowance, self.dropped = None, (30.0, 0.0), []
         self.transcript = self.home / "projects/-work" / f"{self.session_id}.jsonl"
         self.transcript.parent.mkdir(parents=True, exist_ok=True)
         self.status("idle")
@@ -191,6 +193,9 @@ class Claude:
             with peer, peer.makefile("rb") as stream:
                 raw = stream.read()
             self.lines.append(raw)
+            if self.clock and not self._allows(self.clock()):
+                self.dropped.append(raw)
+                continue
             text = json.loads(raw)["message"]["content"]
             self.write(
                 {"type": "queue-operation", "operation": "enqueue", "content": text}
@@ -199,6 +204,18 @@ class Claude:
                 self.write(self.read_row(text))
             if self.on_line:
                 self.on_line()
+
+    def _allows(self, now):
+        left, at = self.allowance
+        left = min(30.0, left + (now - at) / 2)
+        self.allowance = (left - 1 if left >= 1 else left), now
+        return left >= 1
+
+    def clear(self):
+        """/clear: a new session id and transcript in the same process."""
+        self.session_id = str(uuid4())
+        self.transcript = self.transcript.with_name(f"{self.session_id}.jsonl")
+        self.status("idle")
 
     def write(self, row):
         with self.transcript.open("a", encoding="utf-8") as transcript:
@@ -214,6 +231,26 @@ class Claude:
                 "role": "user",
                 "content": f"Another Claude session sent a message:\n{text}\n\nThis came"
                 " from another Claude session.",
+            },
+        }
+
+    @staticmethod
+    def blocked_row(text, reason="held"):
+        """What a prompt hook that blocks leaves; positions count UTF-16 units."""
+        head = f"UserPromptSubmit operation blocked by hook:\n[check]: {reason}\n\n\n"
+        head += "Original prompt: "
+        return {
+            "type": "system",
+            "subtype": "informational",
+            "content": head + text,
+            "promptSubmitEnding": {
+                "ending": {"kind": "blocked_by_hook", "reason": reason},
+                "promptKept": False,
+            },
+            "promptHookNotice": {
+                "kind": "blocked",
+                "event": "UserPromptSubmit",
+                "promptAt": len(head.encode("utf-16-le")) // 2,
             },
         }
 

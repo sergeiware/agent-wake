@@ -114,8 +114,9 @@ def test_given_a_silent_claude_session_when_idle_for_a_minute_then_the_message_i
     def look():
         return claude.door.look(claude.record, old)
 
-    claude.status("busy", seconds_ago=7000)
-    assert look() == Look(State.QUEUED, busy=True)
+    for status in ("busy", "waiting"):  # Waiting is a permission prompt or a menu.
+        claude.status(status, seconds_ago=7000)
+        assert look() == Look(State.QUEUED, busy=True)
     claude.status("idle", seconds_ago=50)
     assert look() == Look(State.QUEUED)
     claude.status("idle", seconds_ago=61)
@@ -186,7 +187,7 @@ def test_given_a_huge_transcript_when_looked_at_then_only_the_new_part_is_read(c
     claude.reads = False
     end = claude.transcript.stat().st_size
     claude.door.send(claude.record, after_send)
-    assert claude.door.readings[after_send.id].offset == end
+    assert claude.door.readings[after_send.id] == {claude.transcript: end}
     claude.door.look(claude.record, after_send)
     assert time.monotonic() - begin < 1
 
@@ -269,3 +270,66 @@ def test_given_no_app_server_when_looked_at_then_it_cannot_tell_and_never_queues
 
     assert sent.taken and "did not start it" in sent.error
     assert codex.queued() == []
+
+
+def test_given_a_message_read_just_before_clear_when_looked_at_then_it_is_seen(claude):
+    claude.reads = False
+    before, after = message(), message()
+    for one in (before, after):
+        claude.door.send(claude.record, one)
+        claude.write({"type": "assistant"})
+    eventually(lambda: len(claude.lines) == 2)
+    claude.door.send(claude.record, before)
+    claude.write(claude.read_row(render(before)))
+    claude.clear()
+    claude.write(claude.read_row(render(after)))
+
+    assert claude.door.look(claude.record, before).state is State.SEEN
+    assert claude.door.look(claude.record, after).state is State.SEEN
+
+
+def test_given_a_prompt_hook_that_blocks_when_looked_at_then_its_reason_is_given(
+    claude,
+):
+    lost, other = message(), message()
+    claude.write(claude.blocked_row(render(lost), "\U0001f512 held"))
+
+    look = claude.door.look(claude.record, lost)
+
+    assert look.state is State.ABSENT
+    assert look.blocked == "a prompt hook blocked it: \U0001f512 held"
+    claude.write(claude.blocked_row(f"see {render(other)}"))
+    assert claude.door.look(claude.record, other) == Look(State.QUEUED)
+
+
+def test_given_a_claude_that_stops_reading_when_sent_then_it_may_have_arrived(
+    claude, monkeypatch, short_socket_dir
+):
+    """Claude Code drops a text it got within 30 s, so this must not be sent again soon."""
+    monkeypatch.setattr(doors, "CALL_S", 0.2)
+    path = f"{short_socket_dir}/deaf.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as deaf:
+        deaf.bind(path)
+        deaf.listen()
+        claude.path = path
+        claude.status("idle")
+        sent = claude.door.send(claude.record, message(body="\x01" * 65_000))
+    assert sent.taken and "socket failed" in sent.error
+
+    sent = claude.door.send(claude.record, message())
+    assert not sent.taken, "nobody listens, so nothing arrived"
+
+
+@pytest.mark.parametrize("body", ["\n" * 65_535, "x\n" * 32_768])
+def test_given_a_body_of_many_lines_when_queued_then_one_argument_can_hold_it(
+    codex, body
+):
+    one = message(attempts=0, attempt_age=None, body=body, is_work=True)
+
+    assert codex.door.send(codex.record, one) == doors.Sent(True)
+
+    [[*_, text]] = codex.queued()
+    lines = text.splitlines()
+    assert "The rest does not fit" in text and "inbox --all --json" in text
+    assert lines[-3].startswith("End of message.") and "agent-wake done" in lines[-1]
+    assert {line[:2] for line in lines[2:-4]} == {"| "}

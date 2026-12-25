@@ -7,20 +7,17 @@ the rows, so a receiver that is killed goes on where it stopped.
 
 from __future__ import annotations
 
-import os
 import sys
 import time
-from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
-from pathlib import Path
 
 from ..liveness import exit_handle
 from ..sources.watch import WatchUnavailable, native_watch
 from ..waiting import wait_readable
 from .doors import Door, Look, Sent, State, same_process
 from .sessions import Records, Session, running
-from .store import Message, MailError, Unavailable
+from .store import Message, Unavailable
 
 #: Seconds after a hand-over at which the conversation is read; then once a minute.
 LOOKS = (1, 2, 5, 15, 60)
@@ -29,7 +26,7 @@ REFUSALS = (5, 15, 60, 300)
 #: Seconds before a message that vanished is given again, by attempts. The growth limits the
 #: copies when a client's new release records messages in a way that ``look`` cannot read.
 VANISHED = (60, 300, 1500, 3600)
-#: Claude Code drops what it is given beyond a burst, without saying so.
+#: How many messages a session may have without showing them: what can be lost with it.
 UNDER_WAY = 5
 RECONNECT_MAX_S = 30
 
@@ -59,11 +56,18 @@ class Receiver:
         self.looked = {}
         #: Per process that refuses: how often, and when to try again.
         self.refusals = {}
+        #: Messages that something inside their session turned away.
+        self.blocked = set()
+        self.broken = {}
         self.exits = {}
 
     def round(self) -> float | None:
         """Serve what is due. Returns the seconds until something is, or None."""
         records = self.records.read()
+        for name, reason in self.records.broken.items():
+            if self.broken.get(name) != reason:
+                log(f"session {name} is left out, its record is wrong: {reason}")
+        self.broken = self.records.broken
         # Watched before asked, so an exit between the two still ends the wait.
         self._watch_exits({one.pid for one in records})
         up = {one.name: one for one in records if running(one)}
@@ -86,6 +90,7 @@ class Receiver:
         self.looked = {
             key: age for key, age in self.looked.items() if key[0] in waiting
         }
+        self.blocked &= waiting
         due = [
             wait
             for name, messages in mail.items()
@@ -104,12 +109,27 @@ class Receiver:
     def close(self):
         self._watch_exits(set())
 
+    def _set_aside(self, session: Session, message: Message) -> float:
+        """Seconds for which the others pass a message that fails by its own fault."""
+        if message.last_error is None or not same_process(session, message):
+            return 0
+        if message.id in self.blocked:
+            waits = VANISHED
+        elif message.attempts >= len(REFUSALS):
+            waits = REFUSALS
+        else:
+            return 0
+        return waits[min(message.attempts, len(waits)) - 1] - message.attempt_age
+
     def _serve(self, session: Session, messages: list[Message]) -> list[float]:
         door = self.doors.get(session.client)
         process = session.pid, session.pid_started
         failures, retry_at = self.refusals.get(process, (0, 0))
         due, ready, under_way = [], [], 0
         for message in messages:
+            if (aside := self._set_aside(session, message)) > 0:
+                due.append(aside)
+                continue
             if not message.attempts or message.last_error is not None or door is None:
                 ready.append(message)
                 continue
@@ -129,24 +149,35 @@ class Receiver:
             due.append(next_look(age) - age)
         if ready and retry_at > self.clock():
             return [*due, retry_at - self.clock()]
-        for message in ready:
-            if under_way >= UNDER_WAY:
+        doubted = False
+        while ready and under_way < UNDER_WAY:
+            if door and (pause := door.pause(session)) > 0:
+                due.append(pause)
                 break
+            message = ready.pop(0)
             if message.last_error is not None and door:
                 if self._look(door, session, message) is State.SEEN:
                     continue
             if not self.store.attempt(message.id):
                 continue
+            self.blocked.discard(message.id)
             sent = self._hand_over(door, session, message)
             if sent.error:
                 log(f"{message.id} for {session.name}: {sent.error}")
             if not sent.taken:
-                # This ends the session's turn, so it costs the others one door call.
                 self.store.refused(message.id, sent.error or "refused")
+                if message.attempts + 1 >= len(REFUSALS) and not doubted:
+                    # Is it the message or the session? The least tried one can tell.
+                    doubted = True
+                    due.append(REFUSALS[-1])
+                    ready.sort(key=lambda one: one.attempts)
+                    continue
+                # This ends the session's turn, so it costs the others few door calls.
                 wait = REFUSALS[min(failures, len(REFUSALS) - 1)]
                 self.refusals[process] = failures + 1, self.clock() + wait
                 return [*due, wait]
             self.refusals.pop(process, None)
+            doubted = False
             if sent.session_id:
                 session = self.records.learn(session, sent.session_id)
             self.looked[message.id, process] = 0
@@ -179,29 +210,13 @@ class Receiver:
             look = Look(State.QUEUED)  # Unknown, so never a reason to send again.
         if look.state is State.SEEN:
             self.store.delivered(message.id)
+        elif look.blocked:
+            log(f"{message.id} for {session.name}: {look.blocked}")
+            self.blocked.add(message.id)
+            self.store.refused(message.id, look.blocked)
         elif look.busy != (message.queued_at is not None):
             self.store.queued(message.id, look.busy)
         return look.state
-
-
-@contextmanager
-def only_one(folder: Path):
-    """Hold this user's receiver lock, which the kernel drops when the process ends."""
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(folder / "receive.lock", "a+b") as lock:
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise MailError("another receiver is running on this host") from None
-        yield
 
 
 def serve(connect, records: Records, doors: dict[str, Door]):

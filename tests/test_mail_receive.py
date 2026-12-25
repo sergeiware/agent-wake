@@ -22,9 +22,15 @@ from mail_stand_ins import (
 from agent_wake.events import write_record
 from agent_wake.liveness import _ps_start, exit_handle, process_start
 from agent_wake.mail import doors
-from agent_wake.mail.doors import Look, Sent, State
+from agent_wake.mail.doors import ClaudeDoor, Look, Sent, State
 from agent_wake.mail.receive import Receiver, next_look, serve
-from agent_wake.mail.store import Address, Message
+from agent_wake.mail.store import (
+    SERVER_LIMITS,
+    Address,
+    Message,
+    PostgresStore,
+    Unavailable,
+)
 from agent_wake.waiting import wait_readable
 
 pytest.importorskip("psycopg")
@@ -37,10 +43,14 @@ class FakeDoor:
         self.sent, self.refuse, self.shows = [], set(), True
         self.otherwise = Look(State.QUEUED)
         self.seen, self.learned = set(), None
+        self.refuse_ids = set()
+
+    def pause(self, _session):
+        return 0
 
     def send(self, session, message):
         self.sent.append((session.name, message.id))
-        if session.name in self.refuse:
+        if session.name in self.refuse or message.id in self.refuse_ids:
             return Sent(False, "no thanks")
         if self.shows:
             self.seen.add(message.id)
@@ -245,6 +255,83 @@ def test_given_a_reused_process_id_when_a_round_runs_then_it_is_not_the_session(
     assert host.delivered() == [message]
 
 
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"client": "Claude"},
+        {"client": None},
+        {"pid": 2**40},
+        {"pid": -1},
+        {"pid": "x"},
+        {"pid_started": float("nan")},
+        {"pid_started": 1_798_000_000_000},
+        {"session_id": 5},
+        {"more": 1},
+        [],
+    ],
+    ids=str,
+)
+def test_given_a_record_that_is_wrong_when_a_round_runs_then_the_others_get_their_mail(
+    host, records, capsys, wrong
+):
+    host.session("ann")
+    host.session("bob")
+    host.round()
+    path = records.folder / "ann.json"
+    write_record(path, {**vars(records.get("ann")), **wrong} if wrong else wrong)
+    [_, message] = host.send("ann", "bob")
+
+    host.round()
+    host.round()
+
+    assert host.delivered() == [message]
+    assert host.state("ann") == "down"
+    assert capsys.readouterr().err.count(str(path)) == 1
+
+
+def test_given_a_reason_the_table_cannot_hold_when_refused_then_it_is_cleaned(host):
+    host.session("ann")
+    host.round()
+    [message] = host.send("ann")
+
+    host.store.refused(message, "a\0b\ud800")
+
+    [row] = host.store.waiting()
+    assert row.last_error == "ab?"
+
+
+def test_given_a_receiver_is_connected_when_another_listens_then_it_must_wait(
+    host, database
+):
+    host.store.listen()
+    with database.store("host-b") as second, database.store("host-a") as elsewhere:
+        with pytest.raises(Unavailable, match="another receiver is connected"):
+            second.listen()
+        elsewhere.listen()
+        host.store.connection.close()
+        eventually(lambda: listens(second))
+
+
+def test_given_a_receiver_over_tcp_when_it_listens_then_the_server_notices_its_loss_soon(
+    database,
+):
+    """With its defaults the server keeps the lock of a vanished host for hours."""
+    dsn = database.dsn("login_c", "127.0.0.1")
+    with PostgresStore.connect(dsn) as store:
+        store.listen()
+        for name, value in SERVER_LIMITS.items():
+            query = "SELECT setting FROM pg_settings WHERE name = %s"
+            assert store.connection.execute(query, (name,)).fetchone() == (value,)
+
+
+def listens(store):
+    try:
+        store.listen()
+    except Unavailable:
+        return False
+    return True
+
+
 def test_given_a_door_that_refuses_when_others_have_mail_then_it_costs_them_one_call(
     host,
 ):
@@ -259,19 +346,106 @@ def test_given_a_door_that_refuses_when_others_have_mail_then_it_costs_them_one_
 
     assert host.door.sent == [("ann", held[0]), ("bob", other)]
     assert host.delivered() == [other]
-    for expected in (5, 15, 60, 300, 300):
-        assert wait == pytest.approx(expected)
+    # From the fourth time on, a second message shows whether the first is at fault.
+    for expected, cost in ((5, 1), (15, 1), (60, 2), (300, 2), (300, 2)):
+        assert wait == pytest.approx(expected, abs=1)
         calls = len(host.door.sent)
         host.round()
         assert len(host.door.sent) == calls, "the whole session waits, not one message"
         host.clock.ahead += expected
+        host.age(expected)
         wait = host.round()
-        assert len(host.door.sent) == calls + 1
+        assert len(host.door.sent) == calls + cost
     host.door.refuse, host.door.sent = set(), []
     host.clock.ahead += 300
+    host.age(300)
     while len(host.delivered()) < 41:
         host.round()
     assert host.door.sent == [("ann", one) for one in held], "in order"
+
+
+def test_given_messages_that_are_always_refused_when_others_wait_then_the_others_pass(
+    host,
+):
+    host.session("ann")
+    host.round()
+    sent = host.send(*["ann"] * 9)
+    bad = {sent[0], sent[1], sent[4]}
+    host.door.refuse_ids = bad
+
+    for _ in range(12):
+        host.round()
+        host.clock.ahead += 300
+        host.age(300)
+
+    assert host.delivered() == [one for one in sent if one not in bad]
+    [late] = host.send("ann")
+    calls = len(host.door.sent)
+    host.age(-1000)  # The bad ones were just tried, so they cost nothing now.
+    host.round()
+    assert host.delivered()[-1] == late and len(host.door.sent) == calls + 1
+
+
+def test_given_a_message_that_a_hook_blocks_when_others_wait_then_it_is_named_and_passed(
+    host,
+):
+    host.session("ann")
+    host.round()
+    host.door.shows = False
+    [blocked] = host.send("ann")
+    host.round()
+    host.door.otherwise = Look(State.ABSENT, blocked="a prompt hook blocked it: no")
+    host.age(1)
+    host.round()
+
+    [row] = host.store.waiting()
+    assert row.last_error == "a prompt hook blocked it: no"
+    host.door.shows = True
+    [other] = host.send("ann")
+    host.round()
+    assert host.door.sent == [("ann", blocked), ("ann", other)]
+    host.age(60)
+    host.round()
+    assert host.door.sent[2:] == [("ann", blocked)] and len(host.delivered()) == 2
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="needs Unix sockets")
+def test_given_sixty_messages_when_claude_limits_the_rate_then_none_is_dropped(
+    host, tmp_path, short_socket_dir, monkeypatch
+):
+    clock = Clock()
+    monkeypatch.setattr(doors.time, "monotonic", clock)
+    claude = Claude(short_socket_dir, tmp_path / "claude", host.session("ann").pid)
+    claude.clock = clock
+    host.door = ClaudeDoor(claude.home)
+    host.restart()
+    host.round()
+    messages = host.send(*["ann"] * 60)
+
+    def second():
+        host.round()
+        eventually(lambda: len(claude.lines) == len(handed()))
+        clock.ahead += 1
+        host.age(1)
+
+    def handed():
+        return [one for one in host.store.waiting() if one.attempts] + host.delivered()
+
+    second()
+    assert len(claude.lines) == 1, "after a start the allowance is not known"
+    clock.ahead += 100  # Now a full burst has built up, and then the receiver restarts.
+    for _ in range(4):
+        second()
+    assert len(claude.lines) > 10
+    host.door = ClaudeDoor(claude.home)
+    host.restart()
+    while len(host.delivered()) < 60:
+        assert clock.ahead < 400
+        second()
+    claude.close()
+
+    assert claude.dropped == []
+    assert len(claude.lines) == 60 and host.delivered() == messages
 
 
 def test_given_forty_messages_when_a_session_shows_none_then_five_are_under_way(host):
@@ -445,15 +619,15 @@ def test_given_the_receiver_is_killed_after_handing_over_when_restarted_then_no_
         age_attempts(database, 700)
         receiver = receive()
         eventually(lambda: database.admin(done) == [(1,)])
-        second = subprocess.run(
+        second = subprocess.Popen(
             [sys.executable, "-m", "agent_wake", "receive"],
-            env=environment,
-            capture_output=True,
+            env=environment | {"XDG_STATE_HOME": str(tmp_path / "elsewhere")},
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=30,
-            check=False,
         )
-        assert second.returncode == 1 and "another receiver" in second.stderr
+        with second:
+            assert "another receiver is connected" in second.stderr.readline()
+            second.kill()
     finally:
         receiver.kill()
         receiver.wait()

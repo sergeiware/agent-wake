@@ -1,5 +1,6 @@
 """Sending: what is stored, what is refused, and what a sender is told in between."""
 
+import argparse
 import json
 import os
 import re
@@ -20,7 +21,14 @@ from mail_stand_ins import (
 
 from agent_wake import mail
 from agent_wake.mail import store as store_module
-from agent_wake.mail.store import Address, PostgresStore, Refused, Unavailable
+from agent_wake.mail.cli import add_parsers
+from agent_wake.mail.store import (
+    RECEIVER,
+    Address,
+    PostgresStore,
+    Refused,
+    Unavailable,
+)
 
 pytest.importorskip("psycopg")
 
@@ -74,7 +82,41 @@ def test_given_a_message_when_sent_answered_and_done_then_both_sides_see_its_fat
         True,
         True,
     )
+    for json_wanted in ([], ["--json"]):
+        health = agent_wake(ann, "health", *json_wanted)
+        assert health.returncode == 1, "a script has to notice a late host"
     assert "host-b  LATE  NO RECEIVER\n" in agent_wake(ann, "health").stdout
+
+
+def test_given_every_host_has_a_receiver_when_health_is_read_then_exit_0(
+    database, as_host
+):
+    environment = as_host("login_a")
+    receivers = [
+        PostgresStore.connect(database.dsn(login), program=RECEIVER)
+        for login in ("login_a", "login_b", "login_c")
+    ]
+    try:
+        health = agent_wake(environment, "health")
+    finally:
+        for store in receivers:
+            store.connection.close()
+
+    assert health.returncode == 0 and "LATE" not in health.stdout
+
+
+@pytest.mark.parametrize(
+    "command",
+    "send done close inbox sent health receive session,up session,retire".split(),
+)
+def test_given_a_command_when_help_is_asked_then_every_argument_is_explained(command):
+    parser = argparse.ArgumentParser()
+    add_parsers(parser.add_subparsers())
+    for word in command.split(","):
+        [choices] = [a.choices for a in parser._actions if a.choices]
+        parser = choices[word]
+
+    assert [one.dest for one in parser._actions if not one.help] == []
 
 
 def test_given_an_unknown_session_when_mailed_then_exit_2_names_the_known_ones(
@@ -364,6 +406,8 @@ def test_given_waiting_mail_when_a_session_retires_then_refused_until_it_is_clos
 
     closed = agent_wake(environment, "close", str(stored.id), "--reason", "obsolete")
     assert closed.returncode == 0
+    fate = agent_wake(environment, "sent").stdout
+    assert "closed, not delivered (obsolete)" in fate and "finished" not in fate
     assert agent_wake(environment, "session", "retire", "bob").returncode == 0
     assert not (tmp_path / "state/agent-wake/sessions/bob.json").exists()
     with pytest.raises(Refused, match="bob@host-b is retired"):

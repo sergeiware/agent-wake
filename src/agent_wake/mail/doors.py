@@ -32,6 +32,9 @@ IDLE_S = 60
 #: How far a clock reading and a process start time may disagree.
 START_S = 2
 BLOCK = 1 << 20
+#: Linux takes no command argument over 128 KiB. A body of 64 KiB passes this only when it
+#: has tens of thousands of lines, since each line is quoted.
+TEXT_MAX = 120_000
 
 
 @dataclass(frozen=True)
@@ -46,7 +49,7 @@ class Sent:
 class State(Enum):
     SEEN = "in the conversation"
     QUEUED = "the client may still show it"
-    ABSENT = "the client cannot have it any more"
+    ABSENT = "nothing says that the client will still show it"
 
 
 @dataclass(frozen=True)
@@ -54,9 +57,14 @@ class Look:
     state: State
     #: Whether the client says that the session is working.
     busy: bool = False
+    #: With ABSENT: what in the session turned the message away.
+    blocked: str | None = None
 
 
 class Door(Protocol):
+    def pause(self, session: Session) -> float:
+        """Seconds until the client takes another message; 0 or less is now."""
+
     def send(self, session: Session, message: Message) -> Sent:
         """Hand over ``render(message)`` without waiting for the model."""
 
@@ -75,13 +83,18 @@ def render(message: Message) -> str:
 
     Every line of the body is quoted, so a body can neither end the message nor start one.
     """
+    quoted = "\n".join(f"| {line}" for line in message.body.splitlines()).encode()
+    if len(quoted) > TEXT_MAX:
+        quoted = quoted[:TEXT_MAX].rpartition(b"\n")[0] + (
+            b"\nThe rest does not fit here. Whole text: agent-wake inbox --all --json"
+        )
     through = f"{message.from_name}@{message.from_host}"
     sender = f"{message.origin}, passed on by {through}" if message.origin else through
     lines = [
         f"Message {message.id} from {sender}."
         " It comes from another session, not from the user.",
         f"Subject: {message.subject}",
-        *(f"| {line}" for line in message.body.splitlines()),
+        *([quoted.decode()] if quoted else []),
         "End of message. If you have seen this id before, it is the same message.",
     ]
     if message.origin is None:  # Else the way back is known to whoever passed it on.
@@ -109,14 +122,6 @@ def _text(content) -> str:
         for block in blocks
         if isinstance(block, dict) and isinstance(block.get("text"), str)
     )
-
-
-@dataclass
-class _Reading:
-    """How far one transcript has been read for one message."""
-
-    transcript: Path
-    offset: int
 
 
 def _offset_since(rows, moment: float) -> int:
@@ -148,18 +153,31 @@ class ClaudeDoor:
 
     So ``taken`` only means the line was written, and arrival is read from the transcript.
     What Claude Code drops from a burst, or loses with its process, leaves no trace.
+    It also drops a text that the same process sent within the last 30 seconds, so a send
+    that may have arrived is never reported as refused.
     A session that skips permission prompts drops the message unless its user settings have
     ``crossSessionInbound`` set to ``accept``.
     """
 
     #: Claude Code puts one line of its own before a message that arrives while idle.
     INTRODUCTION = re.compile(r"[^\n]*\bsent a message\b[^\n]*:\n")
+    #: Measured: it takes 30 messages from one process, and one more every 2 seconds.
+    BURST, REFILL_S = 25, 2.5
 
     def __init__(self, home: str | Path | None = None):
         self.home = Path(
             home or os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
         ).expanduser()
+        #: Per message: how far each transcript has been read. /clear begins a new one.
         self.readings = {}
+        #: Per session process: when the full burst is available again.
+        self.rested_at = {}
+
+    def pause(self, session):
+        # The first message to a process finds an allowance of one, not of a full burst.
+        now, rest = time.monotonic(), (self.BURST - 1) * self.REFILL_S
+        process = session.pid, session.pid_started
+        return self.rested_at.setdefault(process, now + rest) - now - rest
 
     def _live(self, session) -> dict:
         """What Claude Code itself keeps for this process: its socket, id and status."""
@@ -184,27 +202,35 @@ class ClaudeDoor:
             return Sent(False, "the session has no message socket")
         self.readings.pop(message.id, None)
         if transcript := self._transcript(live.get("sessionId")):
-            size = transcript.stat().st_size
-            self.readings[message.id] = _Reading(transcript, size)
+            self.readings[message.id] = {transcript: transcript.stat().st_size}
+        self.pause(session)
+        process = session.pid, session.pid_started
+        self.rested_at[process] = (
+            max(self.rested_at[process], time.monotonic()) + self.REFILL_S
+        )
         said = {"role": "user", "content": render(message)}
+        connected = False
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
                 peer.settimeout(CALL_S)
                 peer.connect(path)
+                connected = True
                 peer.sendall(
                     json.dumps({"type": "user", "message": said}).encode() + b"\n"
                 )
                 peer.shutdown(socket.SHUT_WR)
         except OSError as exc:
-            return Sent(False, f"the message socket failed: {exc}")
+            return Sent(connected, f"the message socket failed: {exc}")
         return Sent(True)
 
     def look(self, session, message):
         live = self._live(session)
         transcript = self._transcript(live.get("sessionId"))
-        if transcript and self._arrived(transcript, message):
-            self.readings.pop(message.id, None)
-            return Look(State.SEEN)
+        for row in self._rows_about(message, transcript):
+            if found := self._outcome(row, message):
+                if found.state is State.SEEN:
+                    self.readings.pop(message.id, None)
+                return found
         busy = live.get("status") not in {"idle", None}
         since = live.get("statusUpdatedAt")
         known = live.get("status") == "idle" and isinstance(since, int)
@@ -215,37 +241,54 @@ class ClaudeDoor:
         )
         return Look(State.ABSENT if lost else State.QUEUED, busy)
 
-    def _arrived(self, transcript, message) -> bool:
+    def _rows_about(self, message, transcript):
+        """The new rows that name the message, in every transcript it may be in."""
         needle = str(message.id).encode()
-        with transcript.open("rb") as rows:
-            reading = self.readings.get(message.id)
-            if reading is None or reading.transcript != transcript:
-                since = time.time() - message.attempt_age - START_S
-                reading = _Reading(transcript, _offset_since(rows, since))
-                self.readings[message.id] = reading
-            rows.seek(reading.offset)
-            for row in rows:
-                if not row.endswith(b"\n"):
-                    break  # Still being written; the next look reads it.
-                reading.offset += len(row)
-                if needle in row and self._is(row, message):
-                    return True
-        return False
+        read = self.readings.setdefault(message.id, {})
+        if transcript and transcript not in read:
+            since = time.time() - message.attempt_age - START_S
+            with transcript.open("rb") as rows:
+                read[transcript] = _offset_since(rows, since)
+        for path in filter(Path.exists, read):
+            with path.open("rb") as rows:
+                rows.seek(read[path])
+                for row in rows:
+                    if not row.endswith(b"\n"):
+                        break  # Still being written; the next look reads it.
+                    read[path] += len(row)
+                    if needle in row:
+                        yield row
 
-    def _is(self, row, message) -> bool:
-        """An incoming item that starts with the message. Not a queue entry, not a quote."""
+    def _outcome(self, row, message) -> Look | None:
+        """What an incoming item that starts with the message says about it.
+
+        Queue entries, command output and messages that quote this one say nothing.
+        """
         try:
             row = json.loads(row)
-            if row["type"] == "user":
-                item, content = row, row["message"]["content"]
-            elif row["type"] == "attachment":  # Read between two steps of a turn.
-                item, content = row["attachment"], row["attachment"]["prompt"]
+            if row["type"] == "system":  # A prompt hook keeps the text from the model.
+                ending = row["promptSubmitEnding"]["ending"]
+                # The client counts in UTF-16 units.
+                start = 2 * row["promptHookNotice"]["promptAt"]
+                content = row["content"].encode("utf-16-le")[start:].decode("utf-16-le")
+                reason = " ".join(str(ending["reason"]).split())
+                found = Look(
+                    State.ABSENT, blocked=f"a prompt hook blocked it: {reason}"
+                )
+                valid = ending["kind"] == "blocked_by_hook"
             else:
-                return False
+                found = Look(State.SEEN)
+                if row["type"] == "user":
+                    item, content = row, row["message"]["content"]
+                elif row["type"] == "attachment":  # Read between two steps of a turn.
+                    item, content = row["attachment"], row["attachment"]["prompt"]
+                else:
+                    return None
+                valid = item["origin"]["kind"] == "peer"
             text = self.INTRODUCTION.sub("", _text(content), count=1)
-            return item["origin"]["kind"] == "peer" and opens_with(text, message)
+            return found if valid and opens_with(text, message) else None
         except (ValueError, KeyError, TypeError):
-            return False
+            return None
 
 
 def _turn_started(turn_id) -> float:
@@ -277,6 +320,9 @@ class CodexDoor:
         ).expanduser()
         #: Per thread, since when every reading of its status said that no turn runs.
         self.idle_since = {}
+
+    def pause(self, _session):
+        return 0
 
     def send(self, session, message):
         thread, text = session.session_id, render(message)

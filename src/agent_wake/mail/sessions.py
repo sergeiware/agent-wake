@@ -10,6 +10,7 @@ import json
 import os
 import re
 from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ..events import write_record
@@ -19,6 +20,7 @@ from .store import NAME, Refused
 CLIENT = re.compile(r"[a-z0-9-]{1,32}\Z")
 #: A start time is read twice, from a clock that may have been set in between.
 SAME_START_S = 10
+PID_MAX = 2**31 - 1
 
 
 @dataclass(frozen=True)
@@ -45,29 +47,48 @@ def running(session: Session) -> bool:
 class Records:
     def __init__(self, folder: Path | None = None):
         self.folder = Path(folder or state_folder() / "sessions")
+        #: Why the last ``read`` left a record out, by name.
+        self.broken = {}
 
     def _path(self, name):
         if not NAME.match(name):
             raise Refused(f"{name!r} is not a session name")
         return self.folder / f"{name}.json"
 
-    def get(self, name) -> Session | None:
-        """The record, or None when there is none or it cannot be read."""
+    def _load(self, name) -> Session:
+        """The record. Everything that any later step relies on is checked here."""
+        document = json.loads(self._path(name).read_text(encoding="utf-8"))
+        session = replace(Session(**document), name=name)
+        if not isinstance(session.client, str) or not CLIENT.match(session.client):
+            raise ValueError(f"{session.client!r} is not a client name")
+        if type(session.pid) is not int or not 0 < session.pid <= PID_MAX:
+            raise ValueError(f"{session.pid!r} is not a process id")
         try:
-            document = json.loads(self._path(name).read_text(encoding="utf-8"))
-            session = Session(**document)
-            return Session(
-                name=name,
-                client=str(session.client),
-                pid=int(session.pid),
-                pid_started=float(session.pid_started),
-                session_id=session.session_id,
-                pane=session.pane,
-            )
-        except (OSError, ValueError, TypeError):
+            datetime.fromtimestamp(session.pid_started, UTC)
+        except (ValueError, TypeError, OverflowError, OSError):
+            raise ValueError(
+                f"{session.pid_started!r} is not a start time in seconds"
+            ) from None
+        for text in (session.session_id, session.pane):
+            if not isinstance(text, str | None):
+                raise ValueError(f"{text!r} is not text")
+        return session
+
+    def get(self, name) -> Session | None:
+        """The record, or None when there is none or it cannot be used."""
+        path = self._path(name)
+        self.broken.pop(name, None)
+        try:
+            return self._load(name)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, TypeError) as exc:
+            self.broken[name] = f"{path}: {exc}"
             return None
 
     def read(self) -> list[Session]:
+        """Every record that can be used; ``broken`` tells of the others."""
+        self.broken = {}
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         names = sorted(
             path.stem for path in self.folder.glob("*.json") if NAME.match(path.stem)

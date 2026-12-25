@@ -11,8 +11,8 @@ from uuid import UUID, uuid4
 
 from .. import mail
 from .doors import open_doors
-from .receive import only_one, serve
-from .sessions import Records, state_folder
+from .receive import serve
+from .sessions import Records
 from .store import (
     RECEIVER,
     Address,
@@ -22,7 +22,7 @@ from .store import (
     Unavailable,
 )
 
-REFUSED, UNCONFIRMED = 2, 3
+LATE, REFUSED, UNCONFIRMED = 1, 2, 3
 
 
 def _address(text):
@@ -40,44 +40,55 @@ def add_parsers(commands):
 
     send = add("send", _send, "store a message for a session, body on standard input")
     send.add_argument(
-        "--to", type=_address, action="append", required=True, metavar="NAME@HOST"
+        "--to",
+        type=_address,
+        action="append",
+        required=True,
+        metavar="NAME@HOST",
+        help="the session to send to; repeat it for several",
     )
-    send.add_argument("--subject", required=True)
+    send.add_argument("--subject", required=True, help="one line, up to 200 characters")
     send.add_argument(
         "--from", dest="sender", help="default: the session in AGENT_WAKE_SESSION"
     )
     send.add_argument("--work", action="store_true", help="ask for a report when done")
-    send.add_argument("--reply-to", type=UUID, metavar="ID")
+    send.add_argument(
+        "--reply-to", type=UUID, metavar="ID", help="the message that this answers"
+    )
     send.add_argument(
         "--origin", metavar="NAME@HOST", help="who wrote it, when you only pass it on"
     )
     send.add_argument("--id", type=UUID, help="repeat an earlier send with its id")
     done = add("done", _done, "report that a message has been handled")
-    done.add_argument("id", type=UUID)
-    done.add_argument("--result")
+    done.add_argument("id", type=UUID, help="the id in the message")
+    done.add_argument("--result", help="what came of it, for the sender")
     close = add("close", _close, "finish a message that cannot be delivered")
-    close.add_argument("id", type=UUID)
-    close.add_argument("--reason", required=True)
+    close.add_argument("id", type=UUID, help="as listed by inbox")
+    close.add_argument("--reason", required=True, help="why, for the sender")
     inbox = add("inbox", _inbox, "list a session's open messages")
     inbox.add_argument("--all", action="store_true", help="finished ones as well")
     sent = add("sent", _sent, "list a session's sent messages and what became of them")
     for parser in (inbox, sent):
         parser.add_argument("--name", help="default: AGENT_WAKE_SESSION")
-    health = add("health", _health, "the oldest undelivered message on each host")
+    health = add(
+        "health", _health, "each host's receiver and oldest mail; exit 1 if any is late"
+    )
     for parser in (send, inbox, sent, health):
-        parser.add_argument("--json", action="store_true")
+        parser.add_argument("--json", action="store_true", help="print JSON")
     session = add("session", None, "write or retire a session record")
     actions = session.add_subparsers(dest="action", metavar="ACTION", required=True)
     up = actions.add_parser("up", help="record the process that runs a session")
     up.set_defaults(run=_session_up)
-    up.add_argument("name")
-    up.add_argument("--client", required=True)
-    up.add_argument("--pid", type=int, required=True)
-    up.add_argument("--session-id")
-    up.add_argument("--pane")
+    up.add_argument("name", help="the session's name on this host")
+    up.add_argument(
+        "--client", required=True, help="which program it runs: claude, codex"
+    )
+    up.add_argument("--pid", type=int, required=True, help="process id of the client")
+    up.add_argument("--session-id", help="the client's own id for the session")
+    up.add_argument("--pane", help="terminal pane, kept as a note")
     retire = actions.add_parser("retire", help="close a name for new mail")
     retire.set_defaults(run=_session_retire)
-    retire.add_argument("name")
+    retire.add_argument("name", help="the session's name on this host")
     add("receive", _receive, "hand this host's messages to its sessions, until stopped")
 
 
@@ -140,6 +151,8 @@ def _close(args):
 
 
 def _fate(message):
+    if message.finished_at and not message.delivered_at:
+        return f"closed, not delivered ({message.result})"
     if message.finished_at:
         return "finished"
     if message.delivered_at:
@@ -173,9 +186,10 @@ def _sent(args):
 
 def _health(args):
     hosts = mail.health()
+    code = LATE if any(one.late for one in hosts) else 0
     if args.json:
         _print_json(hosts)
-        return 0
+        return code
     for one in hosts:
         parts = ["receiver connected" if one.receiver else "NO RECEIVER"]
         if one.waiting_for:
@@ -183,7 +197,7 @@ def _health(args):
         if one.held_for:
             parts.append(f"mail for {one.held_for} is held for {one.held_seconds} s")
         print(f"{one.host}  {'LATE' if one.late else 'ok'}  {'; '.join(parts)}")
-    return 0
+    return code
 
 
 def _session_up(args):
@@ -209,12 +223,11 @@ def _receive(_args):
         doors = open_doors(settings)
     except (KeyError, TypeError, AttributeError) as exc:
         raise Refused(f"the door settings are wrong: {exc}") from None
-    with only_one(state_folder()):
-        serve(
-            lambda: PostgresStore.connect(settings["database"], program=RECEIVER),
-            Records(),
-            doors,
-        )
+    serve(
+        lambda: PostgresStore.connect(settings["database"], program=RECEIVER),
+        Records(),
+        doors,
+    )
 
 
 def run(args):
