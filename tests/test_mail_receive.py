@@ -9,6 +9,7 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -414,7 +415,8 @@ def test_given_sixty_messages_when_claude_limits_the_rate_then_none_is_dropped(
     host, tmp_path, short_socket_dir, monkeypatch
 ):
     clock = Clock()
-    monkeypatch.setattr(doors.time, "monotonic", clock)
+    door_time = SimpleNamespace(time=time.time, monotonic=clock)
+    monkeypatch.setattr(doors, "time", door_time)
     claude = Claude(short_socket_dir, tmp_path / "claude", host.session("ann").pid)
     claude.clock = clock
     host.door = ClaudeDoor(claude.home)
