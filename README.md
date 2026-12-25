@@ -223,6 +223,51 @@ identifiers stable across paths so the receipt
 suppresses later fallback delivery. Journal causes and queue references should be safe
 to retain in local diagnostics.
 
+## The Pi door
+
+`src/agent_wake/clients/pi_door.ts` is a Pi extension that lets a program on the same host hand
+an idle Pi session a message, without typing into its terminal. It runs on Linux and macOS.
+Set `AGENT_WAKE_SESSION` to the session's launch name (letters, digits, `_` and `-`) and load
+the file:
+
+```sh
+AGENT_WAKE_SESSION=session-a pi --extension pi_door.ts
+```
+
+The session listens on `${XDG_STATE_HOME:-~/.local/state}/agent-wake/pi/session-a.sock`, mode
+0600. Without the variable, or in Pi's print and JSON modes, the extension does nothing. If a
+running session already uses the name, the new one shows an error and opens its door once the
+name is free. A socket path longer than the system allows (107 bytes on Linux, 103 on macOS) is
+refused.
+
+Each connection carries one JSON line and gets one back within five seconds, without waiting for
+the model:
+
+```sh
+$ echo '{"id":"msg-1","text":"The build finished."}' | nc -U .../agent-wake/pi/session-a.sock
+{"accepted":true,"reason":"started","session_id":"01a2ab0e-..."}
+```
+
+| `accepted` | `reason` | Meaning |
+|---|---|---|
+| true | `started` | The session was idle and starts a turn with the text |
+| true | `queued` | The session is busy. The door holds the text and starts a turn for it later |
+| true | `duplicate` | The door holds this id, or this session already has it; nothing was sent |
+| false | `full` | Five messages are already waiting. Send it again later |
+| false | `invalid-json`, `invalid-id`, `invalid-text`, `too-large`, `timeout`, `pi-error` | Nothing was sent |
+
+The door gives Pi one message at a time, each as its own turn, and only while Pi is idle. A
+turn stopped with Escape is followed by the next waiting message. Control characters other
+than newline and tab are removed from the text, because the terminal would obey them. The text
+is given to the model as a message and never runs as a Pi command.
+
+`session_id` is Pi's id for the session. The message is in that session's transcript as a
+`custom_message` entry with `customType` `agent-wake` and the id in `details.id`. That entry is
+the proof of delivery. Waiting messages are only in memory, so they are gone after `/new`,
+`/reload` or an exit, and the sender sends them again. An id is known per Pi session: after
+`/new`, a message already delivered to the old session is delivered to the new one if it is
+sent again.
+
 ## The intake record contract, `agent-wake/intake/1`
 
 Hooks raise lifecycle events by dropping one small file into an intake directory, which
