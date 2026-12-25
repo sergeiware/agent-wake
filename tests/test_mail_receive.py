@@ -623,7 +623,12 @@ def test_given_the_receiver_is_killed_after_handing_over_when_restarted_then_no_
         try:
             eventually(lambda: database.admin(done) == [(1,)])
         except AssertionError:
-            print("DIAG rows", database.admin("SELECT attempts, attempted_at, delivered_at, last_error, queued_at, now() FROM mail.messages"))
+            print(
+                "DIAG rows",
+                database.admin(
+                    "SELECT attempts, attempted_at, delivered_at, last_error, queued_at, now() FROM mail.messages"
+                ),
+            )
             print("DIAG lines", len(claude.lines), "poll", receiver.poll())
             print("DIAG transcript", claude.transcript.read_text()[-1500:])
             raise

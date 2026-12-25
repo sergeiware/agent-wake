@@ -97,7 +97,9 @@ class Receiver:
             if name in up
             for wait in self._serve(up[name], messages)
         ]
-        log(f'DIAG round up={sorted(up)} mail={[(m.attempts, m.attempt_age, m.last_error) for ms in mail.values() for m in ms]} due={due}')
+        log(
+            f"DIAG round up={sorted(up)} mail={[(m.attempts, m.attempt_age, m.last_error) for ms in mail.values() for m in ms]} due={due}"
+        )
         return max(0, min(due)) if due else None
 
     def _watch_exits(self, pids):
@@ -137,7 +139,9 @@ class Receiver:
             age, last = message.attempt_age, self.looked.get((message.id, process))
             if last is None or next_look(last) <= age:
                 state = self._look(door, session, message)
-                log(f'DIAG look {state} age={age} last={last} n={message.attempts} same={same_process(session, message)}')
+                log(
+                    f"DIAG look {state} age={age} last={last} n={message.attempts} same={same_process(session, message)}"
+                )
                 if state is State.SEEN:
                     continue
                 self.looked[message.id, process] = age
@@ -164,7 +168,7 @@ class Receiver:
                 continue
             self.blocked.discard(message.id)
             sent = self._hand_over(door, session, message)
-            log(f'DIAG sent {sent}')
+            log(f"DIAG sent {sent}")
             if sent.error:
                 log(f"{message.id} for {session.name}: {sent.error}")
             if not sent.taken:
