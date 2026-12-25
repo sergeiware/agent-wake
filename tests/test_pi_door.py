@@ -18,6 +18,30 @@ import agent_wake.clients
 
 DOOR = Path(agent_wake.clients.__file__).with_name("pi_door.ts")
 
+# Loads the door with two seams a test controls through files in the working directory:
+# `hold-<event>` keeps Pi inside that event until the file is removed, and pi.sendMessage fails
+# while `fail-send` exists.
+SEAMS = """
+import * as fs from "node:fs";
+import door from "DOOR";
+export default function (pi) {
+	const hold = (name) =>
+		pi.on("agent_settled", async () => {
+			if (!fs.existsSync(`hold-${name}`)) return;
+			fs.writeFileSync(`in-${name}`, "");
+			while (fs.existsSync(`hold-${name}`)) await new Promise((r) => setTimeout(r, 10));
+			fs.unlinkSync(`in-${name}`);
+		});
+	hold("before");
+	const sendMessage = (message, options) => {
+		if (fs.existsSync("fail-send")) throw new Error("refused");
+		pi.sendMessage(message, options);
+	};
+	door(new Proxy(pi, { get: (target, key) => (key === "sendMessage" ? sendMessage : target[key]) }));
+	hold("after");
+}
+"""
+
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="the door needs Unix sockets"),
     pytest.mark.skipif(shutil.which("pi") is None, reason="pi is not installed"),
@@ -79,9 +103,9 @@ class Model:
 
 
 class Session:
-    def __init__(self, root, model, name="session-a"):
+    def __init__(self, root, model, name="session-a", terminal=False, state="state"):
         self.root = root
-        self.socket = root / "state" / "agent-wake" / "pi" / f"{name}.sock"
+        self.socket = root / state / "agent-wake" / "pi" / f"{name}.sock"
         agent = root / "agent"
         agent.mkdir(exist_ok=True)
         provider = {
@@ -93,24 +117,64 @@ class Session:
         (agent / "models.json").write_text(
             json.dumps({"providers": {"stub": provider}})
         )
+        # Lets /compact work on a session as short as these.
+        (agent / "settings.json").write_text(
+            json.dumps({"compaction": {"keepRecentTokens": 1}})
+        )
+        seams = root / "seams.ts"
+        seams.write_text(SEAMS.replace("DOOR", str(DOOR)))
+        self.keyboard = None
+        streams = {"stdin": subprocess.PIPE, "stdout": None}
+        if terminal:
+            import pty  # not on Windows, where these tests skip
+
+            self.keyboard, screen = pty.openpty()
+            streams = {"stdin": screen, "stdout": screen}
         self.log = (root / f"events-{time.monotonic_ns()}.jsonl").open("w+")
         self.process = subprocess.Popen(
-            ["pi", "--mode", "rpc", "--provider", "stub", "--model", "stub"]
-            + ["--no-extensions", "--no-skills", "--extension", str(DOOR)],
+            ["pi", "--provider", "stub", "--model", "stub", "--no-extensions"]
+            + ["--no-skills", "--extension", str(seams)]
+            + ([] if terminal else ["--mode", "rpc"]),
             cwd=root,
             env={
                 "PATH": os.environ["PATH"],
                 "HOME": str(root),
+                "TERM": "xterm",
                 "PI_CODING_AGENT_DIR": str(agent),
                 "PI_CODING_AGENT_SESSION_DIR": str(root / "sessions"),
                 "PI_OFFLINE": "1",
-                "XDG_STATE_HOME": str(root / "state"),
+                "XDG_STATE_HOME": str(root / state),
                 "AGENT_WAKE_SESSION": name,
             },
-            stdin=subprocess.PIPE,
-            stdout=self.log,
+            stdin=streams["stdin"],
+            stdout=streams["stdout"] or self.log,
             stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
+        if terminal:
+            os.close(screen)
+            threading.Thread(target=self._drain, daemon=True).start()
+
+    def _drain(self):
+        """Keep the terminal's output moving; Pi blocks when nobody reads it."""
+        try:
+            while os.read(self.keyboard, 65536):
+                pass
+        except OSError:
+            pass
+
+    def command(self, **command):
+        self.process.stdin.write(json.dumps(command).encode() + b"\n")
+        self.process.stdin.flush()
+
+    def hold(self, event):
+        (self.root / f"hold-{event}").touch()
+
+    def is_held(self, event):
+        return (self.root / f"in-{event}").exists()
+
+    def let_go(self, event):
+        (self.root / f"hold-{event}").unlink()
 
     def events(self):
         return Path(self.log.name).read_text()
@@ -162,8 +226,8 @@ def model():
 def start(short_socket_dir, model):
     sessions = []
 
-    def launch():
-        sessions.append(Session(short_socket_dir, model))
+    def launch(**options):
+        sessions.append(Session(short_socket_dir, model, **options))
         return sessions[-1]
 
     yield launch
@@ -204,8 +268,9 @@ def test_idle_session_when_a_message_is_sent_then_it_reaches_the_model_once(
         "session_id": session_id,
     }
     assert session.send({"id": "m-2", "text": "next"})["reason"] == "started"
-    wait_for(lambda: len(session.recorded_ids()) == 2)
+    wait_for(lambda: len(model.seen) == 2)
     assert model.seen == ["/quit is only text", "next"]
+    assert session.recorded_ids() == ["m-1", "m-2"]
 
 
 def test_running_turn_when_messages_are_sent_then_each_follows_once(session, model):
@@ -219,7 +284,7 @@ def test_running_turn_when_messages_are_sent_then_each_follows_once(session, mod
     assert session.send({"id": "m-3", "text": "three"})["reason"] == "queued"
     model.release.set()
 
-    wait_for(lambda: "agent_settled" in session.events())
+    wait_for(lambda: session.events().count('"agent_settled"') == 3)
     assert session.recorded_ids() == ["m-1", "m-2", "m-3"]
     assert model.seen == ["one", "two", "three"]
 
@@ -235,11 +300,7 @@ def test_restarted_session_when_a_recorded_id_returns_then_it_is_a_duplicate(
 
     resumed = start()
     wait_for(resumed.is_open)
-    resumed.process.stdin.write(
-        json.dumps({"type": "switch_session", "sessionPath": str(transcript)}).encode()
-        + b"\n"
-    )
-    resumed.process.stdin.flush()
+    resumed.command(type="switch_session", sessionPath=str(transcript))
     wait_for(lambda: '"command":"switch_session","success":true' in resumed.events())
     wait_for(resumed.is_open)
 
@@ -249,6 +310,192 @@ def test_restarted_session_when_a_recorded_id_returns_then_it_is_a_duplicate(
     assert model.seen == ["one"]
 
 
+def test_five_waiting_messages_when_another_is_sent_then_it_is_refused(session, model):
+    model.release.clear()
+    session.send({"id": "m-0", "text": "zero"})
+    wait_for(lambda: model.seen)
+    for n in range(1, 6):
+        assert session.send({"id": f"m-{n}", "text": f"{n}"})["reason"] == "queued"
+
+    refused = session.send({"id": "m-6", "text": "6"})
+
+    assert (refused["accepted"], refused["reason"]) == (False, "full")
+    assert session.send({"id": "m-5", "text": "5"})["reason"] == "duplicate"
+    model.release.set()
+    wait_for(lambda: session.events().count('"agent_settled"') == 6)
+    assert session.send({"id": "m-6", "text": "6"})["reason"] == "started"
+    wait_for(lambda: len(model.seen) == 7)
+    assert model.seen == ["zero", "1", "2", "3", "4", "5", "6"]
+
+
+def test_failed_send_when_pi_works_again_then_the_message_is_delivered(session, model):
+    fail = session.root / "fail-send"
+    fail.touch()
+
+    failed = session.send({"id": "m-1", "text": "one"})
+
+    assert (failed["accepted"], failed["reason"]) == (False, "pi-error")
+    fail.unlink()
+    model.release.clear()
+    assert session.send({"id": "m-1", "text": "one"})["reason"] == "started"
+    wait_for(lambda: model.seen)
+
+    # A message that already got "queued" is kept through a failure.
+    fail.touch()
+    assert session.send({"id": "m-2", "text": "two"})["reason"] == "queued"
+    time.sleep(0.5)
+    model.release.set()
+    wait_for(lambda: "agent_settled" in session.events())
+    time.sleep(0.5)
+    fail.unlink()
+    wait_for(lambda: len(model.seen) == 2)
+    assert model.seen == ["one", "two"]
+
+
+@pytest.mark.parametrize("handler", ["before", "after"])
+def test_settling_session_when_messages_are_repeated_then_each_arrives_once(
+    session, model, handler
+):
+    session.hold(handler)
+    session.send({"id": "m-1", "text": "one"})
+    wait_for(lambda: session.is_held(handler))
+
+    # Pi reports idle here, but starts nothing until every settled handler is done.
+    for n, text in (("m-2", "two"), ("m-3", "three")):
+        assert session.send({"id": n, "text": text})["accepted"]
+        assert session.send({"id": n, "text": text})["reason"] == "duplicate"
+    time.sleep(1)
+    assert session.send({"id": "m-2", "text": "two"})["reason"] == "duplicate"
+    session.let_go(handler)
+
+    wait_for(lambda: session.events().count('"agent_settled"') == 3)
+    assert session.recorded_ids() == ["m-1", "m-2", "m-3"]
+    assert model.seen == ["one", "two", "three"]
+
+
+@pytest.mark.parametrize("stop", ["\x1b", "/compact\r"], ids=["escape", "compact"])
+def test_stopped_turn_when_a_waiting_id_is_repeated_then_it_arrives_once(
+    start, model, stop
+):
+    session = start(terminal=True)
+    wait_for(session.is_open)
+    session.send({"id": "m-0", "text": "zero"})
+    wait_for(lambda: session.recorded_ids() == ["m-0"])
+    model.release.clear()
+    wait_for(lambda: session.send({"id": "m-1", "text": "one"})["accepted"])
+    wait_for(lambda: "one" in model.seen)
+    session.send({"id": "m-2", "text": "two"})
+
+    for key in stop:
+        os.write(session.keyboard, key.encode())
+        time.sleep(0.05)
+    for _ in range(20):
+        assert session.send({"id": "m-2", "text": "two"})["reason"] == "duplicate"
+        time.sleep(0.05)
+    model.release.set()
+
+    wait_for(lambda: "two" in model.seen)
+    session.send({"id": "m-3", "text": "three"})
+    wait_for(lambda: "three" in model.seen)
+    assert session.recorded_ids() == ["m-0", "m-1", "m-2", "m-3"]
+    assert model.seen.count("two") == 1
+
+
+def test_aborted_rpc_turn_when_a_waiting_id_is_repeated_then_it_arrives_once(
+    session, model
+):
+    model.release.clear()
+    session.send({"id": "m-1", "text": "one"})
+    wait_for(lambda: model.seen)
+    session.send({"id": "m-2", "text": "two"})
+    session.command(type="abort")
+    wait_for(lambda: "two" in model.seen)
+    model.release.set()
+
+    assert session.send({"id": "m-2", "text": "two"})["reason"] == "duplicate"
+    wait_for(lambda: session.events().count('"agent_settled"') == 2)
+    assert session.recorded_ids() == ["m-1", "m-2"]
+    assert model.seen == ["one", "two"]
+
+
+@pytest.mark.parametrize("busy", [False, True], ids=["idle", "in-a-turn"])
+def test_compacting_session_when_a_message_is_sent_then_it_waits(session, model, busy):
+    for n in range(2):
+        session.send({"id": f"m-{n}", "text": f"text {n}"})
+        wait_for(lambda n=n: session.events().count('"agent_settled"') == n + 1)
+    model.release.clear()
+    if busy:
+        session.send({"id": "m-2", "text": "stopped"})
+        wait_for(lambda: "stopped" in model.seen)
+        assert session.send({"id": "m-3", "text": "waiting"})["reason"] == "queued"
+    session.command(type="compact")
+    wait_for(lambda: '"compaction_start"' in session.events())
+
+    reply = session.send({"id": "m-3", "text": "waiting"})
+    assert reply["reason"] == ("duplicate" if busy else "queued")
+    time.sleep(1)
+    assert "waiting" not in model.seen
+    model.release.set()
+
+    wait_for(lambda: model.seen[-1] == "waiting")
+    assert model.seen.count("waiting") == 1
+    assert '"command":"compact","success":true' in session.events()
+
+
+def test_control_characters_when_sent_then_they_are_removed(session, model):
+    session.send({"id": "m-1", "text": "a\x1b]0;title\x07\r\n\tb\x7f\x9b31mc é"})
+
+    wait_for(lambda: model.seen)
+    assert model.seen == ["a]0;title\n\tb31mc é"]
+
+
+def test_slow_sender_when_the_line_never_ends_then_it_is_answered_in_time(session):
+    started = time.monotonic()
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(0.5)
+        client.connect(str(session.socket))
+        reply = b""
+        while not reply:
+            assert time.monotonic() - started < 10
+            client.sendall(b"x")
+            try:
+                reply = client.recv(1000)
+            except TimeoutError:
+                pass
+    assert json.loads(reply)["reason"] == "timeout"
+
+
+def test_sender_when_it_closes_without_a_newline_then_it_is_answered(session, model):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(10)
+        client.connect(str(session.socket))
+        client.sendall(b'{"id":"m-1","text":"one"}')
+        client.shutdown(socket.SHUT_WR)
+        assert json.loads(client.makefile().readline())["reason"] == "started"
+    wait_for(lambda: model.seen == ["one"])
+
+
+def test_long_socket_path_when_the_session_starts_then_it_opens_no_door(start):
+    session = start(state="s" * 100)
+    wait_for(lambda: "socket path is longer" in session.events())
+    assert not list((session.root / ("s" * 100)).rglob("*"))
+
+
+def test_open_connection_when_the_session_changes_then_pi_keeps_running(session, model):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(10)
+        client.connect(str(session.socket))
+        client.sendall(b'{"id":"m-1",')
+        wait_for(session.is_open)
+        session.command(type="new_session")
+        wait_for(lambda: '"command":"new_session","success":true' in session.events())
+        assert client.recv(100) == b""
+
+    wait_for(session.is_open)
+    assert session.send({"id": "m-2", "text": "two"})["reason"] == "started"
+    wait_for(lambda: model.seen == ["two"])
+
+
 @pytest.mark.parametrize(
     ("line", "reason"),
     [
@@ -256,7 +503,7 @@ def test_restarted_session_when_a_recorded_id_returns_then_it_is_a_duplicate(
         (b"null", "invalid-id"),
         ({"text": "no id"}, "invalid-id"),
         ({"id": "m-1", "text": " "}, "invalid-text"),
-        ({"id": "m-1", "text": "x" * (1024 * 1024)}, "too-large"),
+        ({"id": "m-1", "text": "x" * (2 * 1024 * 1024)}, "too-large"),
     ],
 )
 def test_bad_line_when_sent_then_refused_and_not_recorded(session, model, line, reason):
@@ -271,12 +518,15 @@ def test_bad_line_when_sent_then_refused_and_not_recorded(session, model, line, 
 def test_name_in_use_when_a_second_session_starts_then_the_first_keeps_its_door(
     start, session, model
 ):
+    session_id = session.send(b"null")["session_id"]
     second = start()
     wait_for(lambda: "another session already uses this name" in second.events())
-    second.stop()
-
     assert session.send({"id": "m-1", "text": "one"})["accepted"]
     wait_for(lambda: "agent_settled" in session.events())
+    session.stop()
+
+    wait_for(second.is_open)
+    assert second.send({"id": "m-2", "text": "two"})["session_id"] != session_id
 
 
 def test_killed_session_when_its_name_is_reused_then_the_door_opens_again(
