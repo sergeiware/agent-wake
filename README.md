@@ -8,6 +8,9 @@ native kernel wait: inotify on Linux, kqueue on macOS and `ReadDirectoryChangesW
 Windows. Nothing samples on a timer, and a platform with no native backend raises
 `WatchUnavailable` instead of returning a watch that never fires.
 
+Release 0.1.12 adds [mail between hosts](#mail-between-hosts) in the `mail` extra. Delivery to live
+Claude Code sessions was tested on Linux. Delivery to Codex sessions is not yet tested.
+
 Release 0.1.11 adds the backlog pickup provider and the `agent-wake pickup` command.
 
 Release 0.1.7 stops a closed `WakeSignal` from notifying, reading or closing a descriptor
@@ -227,8 +230,8 @@ to retain in local diagnostics.
 
 ## Mail between hosts
 
-Sessions on several hosts can send each other messages through one PostgreSQL table. This is
-new and not in a release yet.
+Sessions on several hosts can send each other messages through one PostgreSQL table. Install it
+with the extra: `agent-wake[mail]`.
 
 ```sh
 $ agent-wake send --to bob@host-b --subject "schema change landed" --work < note.txt
