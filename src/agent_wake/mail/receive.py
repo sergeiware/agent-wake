@@ -121,6 +121,11 @@ class Receiver:
             return 0
         return waits[min(message.attempts, len(waits)) - 1] - message.attempt_age
 
+    def _look_again(self, held: list[Message], process):
+        """Held back, not handed over: the next round must judge them afresh."""
+        for message in held:
+            self.looked.pop((message.id, process), None)
+
     def _serve(self, session: Session, messages: list[Message]) -> list[float]:
         door = self.doors.get(session.client)
         process = session.pid, session.pid_started
@@ -148,11 +153,13 @@ class Receiver:
             under_way += 1
             due.append(next_look(age) - age)
         if ready and retry_at > self.clock():
+            self._look_again(ready, process)
             return [*due, retry_at - self.clock()]
         doubted = False
         while ready and under_way < UNDER_WAY:
             if door and (pause := door.pause(session)) > 0:
                 due.append(pause)
+                self._look_again(ready, process)
                 break
             message = ready.pop(0)
             if message.last_error is not None and door:

@@ -450,6 +450,27 @@ def test_given_sixty_messages_when_claude_limits_the_rate_then_none_is_dropped(
     assert len(claude.lines) == 60 and host.delivered() == messages
 
 
+def test_given_a_lost_message_when_the_door_pauses_then_it_goes_as_soon_as_allowed(
+    host,
+):
+    host.session("ann")
+    host.round()
+    host.door.shows = False
+    [lost] = host.send("ann")
+    host.round()
+    host.door.otherwise = Look(State.ABSENT)
+    pauses = [1]
+    host.door.pause = lambda _session: pauses.pop() if pauses else 0
+    host.age(60)
+
+    host.round()
+    assert host.door.sent == [("ann", lost)]
+    host.door.shows = True
+    host.round()
+
+    assert host.door.sent == [("ann", lost)] * 2
+
+
 def test_given_forty_messages_when_a_session_shows_none_then_five_are_under_way(host):
     host.session("ann")
     host.round()

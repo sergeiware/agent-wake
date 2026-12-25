@@ -8,7 +8,7 @@ native kernel wait: inotify on Linux, kqueue on macOS and `ReadDirectoryChangesW
 Windows. Nothing samples on a timer, and a platform with no native backend raises
 `WatchUnavailable` instead of returning a watch that never fires.
 
-Release 0.1.12 adds [mail between hosts](#mail-between-hosts) in the `mail` extra. Delivery to live
+Release 0.1.13 adds [mail between hosts](#mail-between-hosts) in the `mail` extra. Delivery to live
 Claude Code sessions was tested on Linux. Delivery to Codex sessions is not yet tested.
 
 Release 0.1.11 adds the backlog pickup provider and the `agent-wake pickup` command.

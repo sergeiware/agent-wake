@@ -4,6 +4,7 @@ import json
 import socket
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -333,3 +334,19 @@ def test_given_a_body_of_many_lines_when_queued_then_one_argument_can_hold_it(
     assert "The rest does not fit" in text and "inbox --all --json" in text
     assert lines[-3].startswith("End of message.") and "agent-wake done" in lines[-1]
     assert {line[:2] for line in lines[2:-4]} == {"| "}
+
+
+def test_given_any_clock_value_when_a_session_is_new_then_its_first_message_goes_at_once(
+    claude, monkeypatch
+):
+    rest = (ClaudeDoor.BURST - 1) * ClaudeDoor.REFILL_S
+    awkward = next(
+        now
+        for now in (100 + i / 10 for i in range(100_000))
+        if now + rest - now - rest > 0
+    )
+    monkeypatch.setattr(
+        doors, "time", SimpleNamespace(time=time.time, monotonic=lambda: awkward)
+    )
+
+    assert claude.door.pause(claude.record) <= 0

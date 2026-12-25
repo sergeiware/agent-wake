@@ -177,7 +177,8 @@ class ClaudeDoor:
         # The first message to a process finds an allowance of one, not of a full burst.
         now, rest = time.monotonic(), (self.BURST - 1) * self.REFILL_S
         process = session.pid, session.pid_started
-        return self.rested_at.setdefault(process, now + rest) - now - rest
+        full = now + rest
+        return self.rested_at.setdefault(process, full) - full
 
     def _live(self, session) -> dict:
         """What Claude Code itself keeps for this process: its socket, id and status."""
