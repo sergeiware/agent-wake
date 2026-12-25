@@ -322,6 +322,8 @@ def test_given_a_receiver_over_tcp_when_it_listens_then_the_server_notices_its_l
         store.listen()
         for name, value in SERVER_LIMITS.items():
             query = "SELECT setting FROM pg_settings WHERE name = %s"
+            if name == "tcp_user_timeout" and sys.platform == "darwin":
+                value = "0"
             assert store.connection.execute(query, (name,)).fetchone() == (value,)
 
 

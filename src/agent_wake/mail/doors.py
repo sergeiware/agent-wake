@@ -21,7 +21,7 @@ from typing import Protocol
 from uuid import UUID
 
 from .app_server import ask
-from .sessions import Session
+from .sessions import Session, state_folder
 from .store import Message
 
 CALL_S = 10
@@ -89,10 +89,8 @@ def render(message: Message) -> str:
             b"\nThe rest does not fit here. Whole text: agent-wake inbox --all --json"
         )
     through = f"{message.from_name}@{message.from_host}"
-    sender = f"{message.origin}, passed on by {through}" if message.origin else through
     lines = [
-        f"Message {message.id} from {sender}."
-        " It comes from another session, not from the user.",
+        _opening(message),
         f"Subject: {message.subject}",
         *([quoted.decode()] if quoted else []),
         "End of message. If you have seen this id before, it is the same message.",
@@ -105,6 +103,15 @@ def render(message: Message) -> str:
     if message.is_work:
         lines.append(f"When it is handled: agent-wake done {message.id}")
     return "\n".join(lines)
+
+
+def _opening(message: Message) -> str:
+    through = f"{message.from_name}@{message.from_host}"
+    sender = f"{message.origin}, passed on by {through}" if message.origin else through
+    return (
+        f"Message {message.id} from {sender}."
+        " It comes from another session, not from the user."
+    )
 
 
 def opens_with(text: str, message: Message) -> bool:
@@ -124,7 +131,7 @@ def _text(content) -> str:
     )
 
 
-def _offset_since(rows, moment: float) -> int:
+def _offset_since(rows, moment: float, key: str = "timestamp") -> int:
     """Where to read from to see every row written since ``moment``.
 
     Transcripts grow to gigabytes, so this steps back from the end, four times as far each
@@ -138,7 +145,7 @@ def _offset_since(rows, moment: float) -> int:
         offset = rows.tell()
         for row in rows:
             try:
-                written = datetime.fromisoformat(json.loads(row)["timestamp"])
+                written = datetime.fromisoformat(json.loads(row)[key])
             except (ValueError, KeyError, TypeError):
                 continue
             if written.timestamp() < moment:
@@ -409,7 +416,124 @@ class CodexDoor:
         return ask(self.app_server, find)
 
 
-DOORS = {"claude": ClaudeDoor, "codex": CodexDoor}
+class AgyDoor:
+    """One line, typed into the session by a command that you name.
+
+    The line points at a file with the whole message. The command's exit code only says
+    whether anything may have been typed; arrival is read from agy's own conversation log.
+    ``{name}`` and ``{line_file}`` in the command are replaced by the session name and by
+    a file that holds the line to type.
+    """
+
+    LOGS = "brain/*/.system_generated/logs/transcript.jsonl"
+
+    def __init__(
+        self,
+        command: Sequence[str] = (),
+        typed_codes: Sequence[int] = (0,),
+        home: str | Path | None = None,
+        folder: str | Path | None = None,
+        timeout_s: float = 90,
+    ):
+        self.command, self.typed_codes = list(command), set(typed_codes)
+        self.home = Path(home or Path.home() / ".gemini/antigravity-cli").expanduser()
+        self.folder = Path(folder or state_folder() / "messages").expanduser()
+        self.timeout_s = timeout_s
+        #: Per message: how far each conversation log has been read.
+        self.readings = {}
+
+    def pause(self, _session):
+        return 0
+
+    def send(self, session, message):
+        if not self.command:
+            return Sent(False, "set [agy] command to type into agy sessions")
+        self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        whole = self.folder / f"{message.id}.txt"
+        line = self.folder / f"{message.id}.line"
+        line_text = f"{_opening(message)} Read {whole} and act on it."
+        for path, text in ((whole, render(message)), (line, line_text)):
+            path.touch(mode=0o600)
+            path.write_text(text + "\n", encoding="utf-8")
+        argv = [
+            part.replace("{name}", session.name).replace("{line_file}", str(line))
+            for part in self.command
+        ]
+        try:
+            done = subprocess.run(
+                argv,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=self.timeout_s,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return Sent(True, "the command did not finish in time")
+        except OSError as exc:
+            return Sent(False, f"cannot run {argv[0]}: {exc.strerror}")
+        if done.returncode == 0:
+            return Sent(True)
+        said = " ".join(f"{done.stderr} {done.stdout}".split())[:300]
+        remark = f"the command exit {done.returncode}: {said}"
+        return Sent(done.returncode in self.typed_codes, remark)
+
+    def look(self, session, message):
+        since = time.time() - message.attempt_age - START_S
+        read = self.readings.setdefault(message.id, {})
+        needle = str(message.id).encode()
+        for path in self.home.glob(self.LOGS):
+            if path not in read:
+                if path.stat().st_mtime < since:
+                    continue
+                with path.open("rb") as rows:
+                    read[path] = _offset_since(rows, since, "created_at")
+            with path.open("rb") as rows:
+                rows.seek(read[path])
+                for row in rows:
+                    if not row.endswith(b"\n"):
+                        break
+                    read[path] += len(row)
+                    if needle in row and self._is_typed(row, message):
+                        self.readings.pop(message.id, None)
+                        return Look(State.SEEN)
+        quiet = self._quiet_for(session)
+        busy = quiet is not None and quiet < IDLE_S
+        lost = (not busy and message.attempt_age >= IDLE_S) or not same_process(
+            session, message
+        )
+        return Look(State.ABSENT if lost else State.QUEUED, busy)
+
+    def _is_typed(self, row, message) -> bool:
+        try:
+            row = json.loads(row)
+            if row["type"] != "USER_INPUT":
+                return False
+            text = row["content"].removeprefix("<USER_REQUEST>").lstrip()
+            return opens_with(text, message)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return False
+
+    def _quiet_for(self, session) -> float | None:
+        """Seconds since the session's own log last grew, or None when unknown."""
+        conversation = session.session_id
+        if not conversation:
+            try:
+                words = Path(f"/proc/{session.pid}/cmdline").read_bytes().split(b"\0")
+                conversation = words[words.index(b"--conversation") + 1].decode()
+            except (OSError, ValueError, IndexError):
+                return None
+        if not re.fullmatch(r"[A-Za-z0-9-]+", conversation):
+            return None
+        log = self.home / self.LOGS.replace("*", conversation)
+        try:
+            return time.time() - log.stat().st_mtime
+        except OSError:
+            return None
+
+
+DOORS = {"agy": AgyDoor, "claude": ClaudeDoor, "codex": CodexDoor}
 
 
 def open_doors(settings: dict) -> dict[str, Door]:
