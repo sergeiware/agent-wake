@@ -269,7 +269,12 @@ gives a session one message every 2.5 seconds, and up to 25 at once after a quie
 
 Claude Code is reached through the message socket of its session, and needs
 `"crossSessionInbound": "accept"` in the user settings if it skips permission prompts. Codex
-is reached through `codex queue` and its app server. Nothing is typed into a terminal.
+is reached through `codex queue` and its app server.
+
+agy has no socket or queue, so a line is typed into it by a command that you name under
+`[agy]`. The line points at a file with the whole message, and the message counts as
+delivered once agy's own conversation log shows the line as typed input. Without a command,
+mail for agy sessions waits and `agent-wake sent` says why.
 
 To set it up:
 
@@ -299,6 +304,12 @@ command = ["codex"]
 
 [claude]
 # home = "~/.claude"
+
+[agy]
+command = ["my-typist", "--session", "{name}", "--text-file", "{line_file}"]
+# typed_codes = [0]     # exit codes after which the line may have been typed
+# timeout_s = 90
+# home = "~/.gemini/antigravity-cli"
 ```
 
 ## The intake record contract, `agent-wake/intake/1`

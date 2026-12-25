@@ -1,7 +1,9 @@
 """The Claude and Codex doors, against stand-ins with the shapes the live proofs recorded."""
 
 import json
+import os
 import socket
+import sys
 import time
 from dataclasses import replace
 from types import SimpleNamespace
@@ -17,7 +19,7 @@ from mail_stand_ins import (
 )
 
 from agent_wake.mail import doors
-from agent_wake.mail.doors import ClaudeDoor, CodexDoor, Look, State, render
+from agent_wake.mail.doors import AgyDoor, ClaudeDoor, CodexDoor, Look, State, render
 from agent_wake.mail.sessions import Session
 from agent_wake.mail.store import Message
 
@@ -350,3 +352,61 @@ def test_given_any_clock_value_when_a_session_is_new_then_its_first_message_goes
     )
 
     assert claude.door.pause(claude.record) <= 0
+
+
+#: Stands in for the typing command: it logs the line as agy logs what a user types.
+TYPIST = """
+import json, sys, datetime, pathlib
+line = pathlib.Path(sys.argv[1]).read_text().strip()
+log = pathlib.Path(sys.argv[2])
+log.parent.mkdir(parents=True, exist_ok=True)
+row = {"type": sys.argv[3], "created_at": datetime.datetime.now(datetime.UTC).isoformat(),
+       "content": "<USER_REQUEST>\\n" + line + "\\n</USER_REQUEST>"}
+log.open("a").write(json.dumps(row) + "\\n")
+sys.exit(int(sys.argv[4]))
+"""
+
+
+def agy(tmp_path, row_type="USER_INPUT", code=0, **options):
+    log = tmp_path / "agy/brain/c1/.system_generated/logs/transcript.jsonl"
+    command = [
+        sys.executable,
+        "-c",
+        TYPIST,
+        "{line_file}",
+        str(log),
+        row_type,
+        str(code),
+    ]
+    door = AgyDoor(command, home=tmp_path / "agy", folder=tmp_path / "mail", **options)
+    record = Session("bob", "agy", os.getpid(), time.time() - 3600, "c1")
+    return door, record
+
+
+def test_a_line_typed_into_agy_is_seen_in_its_log(tmp_path):
+    door, record = agy(tmp_path)
+    given = message(body="first\nsecond")
+    assert door.send(record, given).taken
+    assert door.look(record, given).state is State.SEEN
+    assert (tmp_path / "mail" / f"{given.id}.txt").read_text() == render(given) + "\n"
+
+
+def test_text_that_agy_did_not_take_from_the_user_does_not_count(tmp_path):
+    door, record = agy(tmp_path, row_type="PLANNER_RESPONSE")
+    given = message()
+    door.send(record, given)
+    assert door.look(record, given).state is State.QUEUED
+
+
+@pytest.mark.parametrize(("code", "taken"), [(4, True), (3, False)])
+def test_the_exit_code_says_whether_anything_may_have_been_typed(tmp_path, code, taken):
+    door, record = agy(tmp_path, code=code, typed_codes=[0, 2, 4])
+    sent = door.send(record, message())
+    assert sent.taken is taken
+    assert f"exit {code}" in sent.error
+
+
+def test_without_a_command_nothing_is_typed(tmp_path):
+    door = AgyDoor(folder=tmp_path)
+    sent = door.send(Session("bob", "agy", os.getpid(), time.time()), message())
+    assert not sent.taken and "[agy] command" in sent.error

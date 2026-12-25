@@ -30,7 +30,7 @@ from .store import (
 PATIENCE_S = 30
 #: Address, certificate and time limits are in this libpq service, outside the code.
 DATABASE = "service=agent-wake"
-KEYS = {"database", "doors", "codex", "claude"}
+KEYS = {"database", "doors", "agy", "codex", "claude"}
 
 
 def settings(environ=None) -> dict:
