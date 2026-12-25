@@ -1,0 +1,35 @@
+[1mhost-a$ echo "hi" | agent-wake send --to bob@host-b --subject "for later"[0m
+53d9f467-4ab2-4d45-9c20-6d4282c31cfd bob@host-b  (not running now; kept until it starts)
+[exit 0]
+
+[1mhost-a$ echo "hi" | agent-wake send --to dan@host-b --subject "no way in"[0m
+4e9a8d10-f0dd-4069-8c12-1e0290141856 dan@host-b
+[exit 0]
+
+[1mhost-a$ agent-wake sent[0m
+85e03f3f-a485-423f-bdcf-fd81c8407592 to bob@host-b  finished  schema change
+53d9f467-4ab2-4d45-9c20-6d4282c31cfd to bob@host-b  waiting  for later
+4e9a8d10-f0dd-4069-8c12-1e0290141856 to dan@host-b  waiting (no door is configured for client other)  no way in
+[exit 0]
+
+[1mhost-b$ agent-wake session retire bob[0m
+agent-wake: refused: mail still waits for bob
+  53d9f467-4ab2-4d45-9c20-6d4282c31cfd from ann@host-a  for later
+[exit 2]
+
+[1mhost-b$ agent-wake close 53d9f467-4ab2-4d45-9c20-6d4282c31cfd --reason "no longer needed"[0m
+[exit 0]
+
+[1mhost-b$ agent-wake session retire bob[0m
+[exit 0]
+
+[1mhost-a$ echo "hi" | agent-wake send --to bob@host-b --subject again[0m
+agent-wake: refused: session bob@host-b is retired
+  known session: dan@host-b
+[exit 2]
+
+[1mhost-a$ agent-wake health[0m
+host-a  ok  receiver connected
+host-b  LATE  NO RECEIVER; dan waits for 361 s
+host-c  LATE  NO RECEIVER
+[exit 1]

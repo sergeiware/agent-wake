@@ -8,8 +8,14 @@ caller.
 
 from __future__ import annotations
 
+import calendar
 import os
+import re
+import select
+import subprocess
 import sys
+import time
+from pathlib import Path
 
 ALIVE = "alive"
 GONE = "gone"
@@ -149,3 +155,77 @@ def pid_alive(pid: int, *, denied: bool = True, unknown: bool = True) -> bool:
     if state == GONE:
         return False
     return denied if state == DENIED else unknown
+
+
+def _linux_start(pid):
+    # The command name may hold spaces and brackets, so count fields from its last one.
+    fields = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+    if fields[0] == "Z":
+        return None
+    boot = re.search(r"^btime (\d+)$", Path("/proc/stat").read_text(), re.M)
+    return int(boot[1]) + int(fields[19]) / os.sysconf("SC_CLK_TCK")
+
+
+def _windows_start(pid):
+    import win32api
+    import win32process
+
+    handle = win32api.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    try:
+        return win32process.GetProcessTimes(handle)["CreationTime"].timestamp()
+    finally:
+        handle.Close()
+
+
+def _ps_start(pid):
+    shown = subprocess.run(
+        ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
+        env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=5,
+    ).stdout
+    state, _, started = shown.strip().partition(" ")
+    if state.startswith("Z"):
+        return None
+    return calendar.timegm(time.strptime(started.strip(), "%a %b %d %H:%M:%S %Y"))
+
+
+def process_start(pid: int) -> float | None:
+    """When the process began, in epoch seconds; None if there is none, or it is a zombie."""
+    if sys.platform == "win32":
+        read = _windows_start
+    else:
+        read = _linux_start if sys.platform.startswith("linux") else _ps_start
+    try:
+        return None if pid_state(pid) == GONE else read(pid)
+    except Exception:  # noqa: BLE001 - each OS fails in its own way for a gone process
+        return None
+
+
+def exit_handle(pid: int):
+    """A handle that turns readable when the process ends, for ``wait_readable``.
+
+    None where the process is gone already or the OS has no such descriptor (Windows).
+    """
+    try:
+        if hasattr(os, "pidfd_open"):
+            return open(os.pidfd_open(pid), "rb", buffering=0)
+        if hasattr(select, "KQ_FILTER_PROC"):
+            queue = select.kqueue()
+            ends = select.kevent(
+                pid,
+                filter=select.KQ_FILTER_PROC,
+                flags=select.KQ_EV_ADD,
+                fflags=select.KQ_NOTE_EXIT,
+            )
+            try:
+                queue.control([ends], 0)
+            except OSError:
+                queue.close()
+                raise
+            return queue
+    except OSError:
+        pass
+    return None

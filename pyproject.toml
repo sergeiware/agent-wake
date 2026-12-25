@@ -18,6 +18,9 @@ classifiers = [
     "Programming Language :: Python :: 3",
 ]
 
+[project.optional-dependencies]
+mail = ["psycopg[binary]>=3.2", "websockets>=14"]
+
 [project.urls]
 Repository = "https://github.com/sergeiware/agent-wake"
 
@@ -40,7 +43,7 @@ file = "agent_wake.fallback:FileEventPathReader"
 agent-wake = "agent_wake.enno_module:get_manifest"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8"]
+dev = ["agent-wake[mail]", "pytest>=8", "ruff>=0.8"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_wake"]

@@ -1,0 +1,8 @@
+[1mhost-a$ echo "hi" | agent-wake send --to bob@host-b --subject hello[0m
+agent-wake: not sent: connection is bad: connection to server on socket "/tmp/aw-roftcar_/.s.PGSQL.48981" failed: No such file or directory Is the server running locally and accepting connections on that socket?
+Send it again with --id aa6f2df7-f295-4867-ab36-6bd2e859701b; that never makes a second copy.
+[exit 3]
+
+[1mhost-a$ agent-wake health[0m
+agent-wake: cannot reach the message database: connection is bad: connection to server on socket "/tmp/aw-roftcar_/.s.PGSQL.48981" failed: No such file or directory Is the server running locally and accepting connections on that socket?
+[exit 3]

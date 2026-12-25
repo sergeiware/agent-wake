@@ -2,6 +2,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from mail_stand_ins import cluster, database, process, records  # noqa: F401
 
 
 @pytest.fixture

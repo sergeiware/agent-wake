@@ -1,0 +1,419 @@
+"""Doors: how a text gets into one client's session, and how to tell that it did.
+
+Nothing outside this module knows which client a session runs.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import socket
+import subprocess
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Protocol
+from uuid import UUID
+
+from .app_server import ask
+from .sessions import Session
+from .store import Message
+
+CALL_S = 10
+PAGE = 100
+#: How long a session must have been idle, without a trace of the message, before the
+#: message counts as lost. An idle session takes a queued one within a second.
+IDLE_S = 60
+#: How far a clock reading and a process start time may disagree.
+START_S = 2
+BLOCK = 1 << 20
+#: Linux takes no command argument over 128 KiB. A body of 64 KiB passes this only when it
+#: has tens of thousands of lines, since each line is quoted.
+TEXT_MAX = 120_000
+
+
+@dataclass(frozen=True)
+class Sent:
+    taken: bool
+    #: Why not, in words a person can act on. With ``taken``, a remark for the log.
+    error: str | None = None
+    #: The client's session id, when the door learned it from the answer.
+    session_id: str | None = None
+
+
+class State(Enum):
+    SEEN = "in the conversation"
+    QUEUED = "the client may still show it"
+    ABSENT = "nothing says that the client will still show it"
+
+
+@dataclass(frozen=True)
+class Look:
+    state: State
+    #: Whether the client says that the session is working.
+    busy: bool = False
+    #: With ABSENT: what in the session turned the message away.
+    blocked: str | None = None
+
+
+class Door(Protocol):
+    def pause(self, session: Session) -> float:
+        """Seconds until the client takes another message; 0 or less is now."""
+
+    def send(self, session: Session, message: Message) -> Sent:
+        """Hand over ``render(message)`` without waiting for the model."""
+
+    def look(self, session: Session, message: Message) -> Look:
+        """What became of a message that was handed over ``message.attempt_age`` ago."""
+
+
+def same_process(session: Session, message: Message) -> bool:
+    """Whether the last attempt went to the process that runs the session now."""
+    uptime = time.time() - session.pid_started
+    return message.attempt_age is not None and message.attempt_age < uptime + START_S
+
+
+def render(message: Message) -> str:
+    """The text a session sees.
+
+    Every line of the body is quoted, so a body can neither end the message nor start one.
+    """
+    quoted = "\n".join(f"| {line}" for line in message.body.splitlines()).encode()
+    if len(quoted) > TEXT_MAX:
+        quoted = quoted[:TEXT_MAX].rpartition(b"\n")[0] + (
+            b"\nThe rest does not fit here. Whole text: agent-wake inbox --all --json"
+        )
+    through = f"{message.from_name}@{message.from_host}"
+    sender = f"{message.origin}, passed on by {through}" if message.origin else through
+    lines = [
+        f"Message {message.id} from {sender}."
+        " It comes from another session, not from the user.",
+        f"Subject: {message.subject}",
+        *([quoted.decode()] if quoted else []),
+        "End of message. If you have seen this id before, it is the same message.",
+    ]
+    if message.origin is None:  # Else the way back is known to whoever passed it on.
+        lines.append(
+            f"Reply: agent-wake send --to {through} --reply-to {message.id}"
+            ' --subject "..." < body'
+        )
+    if message.is_work:
+        lines.append(f"When it is handled: agent-wake done {message.id}")
+    return "\n".join(lines)
+
+
+def opens_with(text: str, message: Message) -> bool:
+    """Whether the text is this message, and not one that mentions or quotes it."""
+    return text.startswith(f"Message {message.id} from ")
+
+
+def _text(content) -> str:
+    """The text of a client's message content: a string, or a list of typed blocks."""
+    if isinstance(content, str):
+        return content
+    blocks = content if isinstance(content, list) else []
+    return "\n".join(
+        block["text"]
+        for block in blocks
+        if isinstance(block, dict) and isinstance(block.get("text"), str)
+    )
+
+
+def _offset_since(rows, moment: float) -> int:
+    """Where to read from to see every row written since ``moment``.
+
+    Transcripts grow to gigabytes, so this steps back from the end, four times as far each
+    time, until it stands on a row that is older.
+    """
+    size = rows.seek(0, os.SEEK_END)
+    back = BLOCK
+    while back < size:
+        rows.seek(size - back)
+        rows.readline()
+        offset = rows.tell()
+        for row in rows:
+            try:
+                written = datetime.fromisoformat(json.loads(row)["timestamp"])
+            except (ValueError, KeyError, TypeError):
+                continue
+            if written.timestamp() < moment:
+                return offset
+            break
+        back *= 4
+    return 0
+
+
+class ClaudeDoor:
+    """One JSON line to the session's own socket. The socket never answers.
+
+    So ``taken`` only means the line was written, and arrival is read from the transcript.
+    What Claude Code drops from a burst, or loses with its process, leaves no trace.
+    It also drops a text that the same process sent within the last 30 seconds, so a send
+    that may have arrived is never reported as refused.
+    A session that skips permission prompts drops the message unless its user settings have
+    ``crossSessionInbound`` set to ``accept``.
+    """
+
+    #: Claude Code puts one line of its own before a message that arrives while idle.
+    INTRODUCTION = re.compile(r"[^\n]*\bsent a message\b[^\n]*:\n")
+    #: Measured: it takes 30 messages from one process, and one more every 2 seconds.
+    BURST, REFILL_S = 25, 2.5
+
+    def __init__(self, home: str | Path | None = None):
+        self.home = Path(
+            home or os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
+        ).expanduser()
+        #: Per message: how far each transcript has been read. /clear begins a new one.
+        self.readings = {}
+        #: Per session process: when the full burst is available again.
+        self.rested_at = {}
+
+    def pause(self, session):
+        # The first message to a process finds an allowance of one, not of a full burst.
+        now, rest = time.monotonic(), (self.BURST - 1) * self.REFILL_S
+        process = session.pid, session.pid_started
+        return self.rested_at.setdefault(process, now + rest) - now - rest
+
+    def _live(self, session) -> dict:
+        """What Claude Code itself keeps for this process: its socket, id and status."""
+        path = self.home / "sessions" / f"{session.pid}.json"
+        live = json.loads(path.read_text(encoding="utf-8"))
+        return live if isinstance(live, dict) else {}
+
+    def _transcript(self, session_id) -> Path | None:
+        if not re.fullmatch(r"[A-Za-z0-9-]+", str(session_id)):
+            return None
+        return next(self.home.glob(f"projects/*/{session_id}.jsonl"), None)
+
+    def send(self, session, message):
+        if not hasattr(socket, "AF_UNIX"):
+            return Sent(False, "this door needs Unix sockets")
+        try:
+            live = self._live(session)
+        except (OSError, ValueError):
+            return Sent(False, f"Claude Code keeps no session file for {session.pid}")
+        path = live.get("messagingSocketPath")
+        if not isinstance(path, str):
+            return Sent(False, "the session has no message socket")
+        self.readings.pop(message.id, None)
+        if transcript := self._transcript(live.get("sessionId")):
+            self.readings[message.id] = {transcript: transcript.stat().st_size}
+        self.pause(session)
+        process = session.pid, session.pid_started
+        self.rested_at[process] = (
+            max(self.rested_at[process], time.monotonic()) + self.REFILL_S
+        )
+        said = {"role": "user", "content": render(message)}
+        connected = False
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                peer.settimeout(CALL_S)
+                peer.connect(path)
+                connected = True
+                peer.sendall(
+                    json.dumps({"type": "user", "message": said}).encode() + b"\n"
+                )
+                peer.shutdown(socket.SHUT_WR)
+        except OSError as exc:
+            return Sent(connected, f"the message socket failed: {exc}")
+        return Sent(True)
+
+    def look(self, session, message):
+        live = self._live(session)
+        transcript = self._transcript(live.get("sessionId"))
+        for row in self._rows_about(message, transcript):
+            if found := self._outcome(row, message):
+                if found.state is State.SEEN:
+                    self.readings.pop(message.id, None)
+                return found
+        busy = live.get("status") not in {"idle", None}
+        since = live.get("statusUpdatedAt")
+        known = live.get("status") == "idle" and isinstance(since, int)
+        rested = time.time() - since / 1000 if known else 0
+        # The queue lives in the process: a new one never had what the old one was given.
+        lost = min(rested, message.attempt_age) >= IDLE_S or not same_process(
+            session, message
+        )
+        return Look(State.ABSENT if lost else State.QUEUED, busy)
+
+    def _rows_about(self, message, transcript):
+        """The new rows that name the message, in every transcript it may be in."""
+        needle = str(message.id).encode()
+        read = self.readings.setdefault(message.id, {})
+        if transcript and transcript not in read:
+            since = time.time() - message.attempt_age - START_S
+            with transcript.open("rb") as rows:
+                read[transcript] = _offset_since(rows, since)
+        for path in filter(Path.exists, read):
+            with path.open("rb") as rows:
+                rows.seek(read[path])
+                for row in rows:
+                    if not row.endswith(b"\n"):
+                        break  # Still being written; the next look reads it.
+                    read[path] += len(row)
+                    if needle in row:
+                        yield row
+
+    def _outcome(self, row, message) -> Look | None:
+        """What an incoming item that starts with the message says about it.
+
+        Queue entries, command output and messages that quote this one say nothing.
+        """
+        try:
+            row = json.loads(row)
+            if row["type"] == "system":  # A prompt hook keeps the text from the model.
+                ending = row["promptSubmitEnding"]["ending"]
+                # The client counts in UTF-16 units.
+                start = 2 * row["promptHookNotice"]["promptAt"]
+                content = row["content"].encode("utf-16-le")[start:].decode("utf-16-le")
+                reason = " ".join(str(ending["reason"]).split())
+                found = Look(
+                    State.ABSENT, blocked=f"a prompt hook blocked it: {reason}"
+                )
+                valid = ending["kind"] == "blocked_by_hook"
+            else:
+                found = Look(State.SEEN)
+                if row["type"] == "user":
+                    item, content = row, row["message"]["content"]
+                elif row["type"] == "attachment":  # Read between two steps of a turn.
+                    item, content = row["attachment"], row["attachment"]["prompt"]
+                else:
+                    return None
+                valid = item["origin"]["kind"] == "peer"
+            text = self.INTRODUCTION.sub("", _text(content), count=1)
+            return found if valid and opens_with(text, message) else None
+        except (ValueError, KeyError, TypeError):
+            return None
+
+
+def _turn_started(turn_id) -> float:
+    """The start time inside a Codex turn id (UUID version 7); infinity if it has none."""
+    try:
+        turn = UUID(turn_id)
+    except (ValueError, TypeError, AttributeError):
+        return float("inf")
+    return (turn.int >> 80) / 1000 if turn.version == 7 else float("inf")
+
+
+class CodexDoor:
+    """``codex queue``, confirmed and if need be started through the app server.
+
+    Exit 0 means stored, not started. After a person interrupts a turn the queue stands
+    still although the session reads idle, until something starts a turn. So a stored
+    message that does not show up is started with ``turn/start``, and never queued again:
+    that turn also releases the stored copy, and each copy would run. Codex keeps its
+    queue on disk, so a new process alone does not mean that a message is lost.
+    """
+
+    def __init__(
+        self, command: Sequence[str] = ("codex",), app_server: str | None = None
+    ):
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        self.command = list(command)
+        self.app_server = Path(
+            app_server or home / "app-server-control/app-server-control.sock"
+        ).expanduser()
+        #: Per thread, since when every reading of its status said that no turn runs.
+        self.idle_since = {}
+
+    def pause(self, _session):
+        return 0
+
+    def send(self, session, message):
+        thread, text = session.session_id, render(message)
+        if not thread:
+            return Sent(False, "the session record has no Codex session id")
+        if message.attempts and message.last_error is None:
+            return self._start(thread, message, text)
+        # A status that cannot be read counts as busy, which only means a longer wait.
+        with contextlib.suppress(Exception):
+            ask(self.app_server, lambda call: self._busy(call, thread))
+        arguments = ["queue", "--thread", thread, "--message", text]
+        try:
+            done = subprocess.run(
+                [*self.command, *arguments],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=CALL_S,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            # It may have stored the message, so this must not lead to a second copy.
+            return Sent(True, "codex queue did not finish in time")
+        except OSError as exc:
+            return Sent(False, f"cannot run codex: {exc.strerror}")
+        if done.returncode:
+            said = " ".join(done.stderr.split())
+            return Sent(False, f"codex queue exit {done.returncode}: {said}")
+        return Sent(True)
+
+    async def _busy(self, call, thread) -> bool:
+        status = (await call("thread/read", {"threadId": thread}))["thread"]["status"]
+        # A failed turn leaves systemError for good. One notLoaded may be a slow start.
+        resting = status["type"] in {"idle", "systemError"}
+        if resting:
+            self.idle_since.setdefault(thread, time.time())
+        else:
+            self.idle_since.pop(thread, None)
+        return not resting
+
+    def _start(self, thread, message, text):
+        turn = {
+            "threadId": thread,
+            "clientUserMessageId": str(message.id),
+            "input": [{"type": "text", "text": text}],
+        }
+        try:
+            ask(self.app_server, lambda call: call("turn/start", turn))
+        except Exception as exc:  # noqa: BLE001 - whatever failed, the stored copy remains
+            return Sent(True, f"queued, but the app server did not start it: {exc!r}")
+        return Sent(True)
+
+    def look(self, session, message):
+        thread = session.session_id
+        if not thread:
+            return Look(State.QUEUED)
+        since = time.time() - message.attempt_age - START_S
+
+        async def find(call):
+            # The status first: a turn that starts after it shows up in the items.
+            busy = await self._busy(call, thread)
+            query = {"threadId": thread, "sortDirection": "desc", "limit": PAGE}
+            while query:
+                page = await call("thread/items/list", query)
+                for entry in page["data"]:
+                    item = entry["item"]
+                    if item.get("type") == "userMessage" and opens_with(
+                        _text(item.get("content")), message
+                    ):
+                        return Look(State.SEEN)
+                    if _turn_started(entry.get("turnId")) < since:
+                        page = {}  # Everything further back is older than the message.
+                        break
+                query = page.get("nextCursor") and {
+                    **query,
+                    "cursor": page["nextCursor"],
+                }
+            rested = time.time() - self.idle_since.get(thread, float("inf"))
+            lost = min(rested, message.attempt_age) >= IDLE_S
+            return Look(State.ABSENT if lost else State.QUEUED, busy)
+
+        return ask(self.app_server, find)
+
+
+DOORS = {"claude": ClaudeDoor, "codex": CodexDoor}
+
+
+def open_doors(settings: dict) -> dict[str, Door]:
+    """One door per client. ``[doors]`` maps a client to a door, a table configures one."""
+    chosen = {name: name for name in DOORS} | settings.get("doors", {})
+    return {
+        client: DOORS[name](**settings.get(name, {})) for client, name in chosen.items()
+    }
