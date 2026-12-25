@@ -242,9 +242,18 @@ $ agent-wake send --to bob@host-b --subject "schema change landed" --work < note
 | 3 | Not confirmed after 30 seconds. Prints "not sent", or "it may be stored" if the connection died in the commit. Sending again with the printed `--id` never makes a second copy. |
 
 One `agent-wake receive` runs on each host. It hands every waiting message to its session
-and marks it delivered once the text is in that session's own conversation. It hands a
-message over again only when the client can no longer have it: the session was idle for a
-minute without a trace of it, or, for Claude Code, was started again.
+and marks it delivered once the text is in that session's own conversation. A second one
+for the same host waits until the first has ended.
+
+A message can arrive more than once, always with the same id. The receiver hands it over
+again when the session was idle for a minute without a trace of it, or when Claude Code was
+started again. The client may still hold the first copy: a Codex session that a person
+interrupted with Esc does. The text tells the session that a known id is the same message.
+
+Mail for one session goes out in order, except that a message which is refused four times, or
+which a prompt hook blocks, no longer holds up the others. `agent-wake sent` shows the
+reason. Claude Code silently drops messages that come too fast, so after a start the receiver
+gives a session one message every 2.5 seconds, and up to 25 at once after a quiet minute.
 
 | Command | What it does |
 |---|---|
@@ -253,7 +262,7 @@ minute without a trace of it, or, for Claude Code, was started again.
 | `agent-wake inbox [--all]`, `agent-wake sent` | A session's messages, with their text if `--json` is given. The session's name comes from `AGENT_WAKE_SESSION` or `--name`. |
 | `agent-wake done ID [--result TEXT]` | The session has handled the message. |
 | `agent-wake close ID --reason TEXT` | Finishes a message that cannot be delivered. |
-| `agent-wake health` | For each host: whether its receiver is connected, and its oldest waiting and held message. |
+| `agent-wake health` | For each host: whether its receiver is connected, and its oldest waiting and held message. Exits 1 if any host is late. |
 
 Claude Code is reached through the message socket of its session, and needs
 `"crossSessionInbound": "accept"` in the user settings if it skips permission prompts. Codex

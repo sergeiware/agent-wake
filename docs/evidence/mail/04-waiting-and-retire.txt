@@ -1,23 +1,23 @@
 [1mhost-a$ echo "hi" | agent-wake send --to bob@host-b --subject "for later"[0m
-d06462d4-2e6f-4b54-b25c-fe2f4dbecff9 bob@host-b  (not running now; kept until it starts)
+53d9f467-4ab2-4d45-9c20-6d4282c31cfd bob@host-b  (not running now; kept until it starts)
 [exit 0]
 
 [1mhost-a$ echo "hi" | agent-wake send --to dan@host-b --subject "no way in"[0m
-a8d239e7-c1f2-4d9d-b87e-c882ecb54d70 dan@host-b
+4e9a8d10-f0dd-4069-8c12-1e0290141856 dan@host-b
 [exit 0]
 
 [1mhost-a$ agent-wake sent[0m
-0061d6a5-0896-4330-9a6b-8f43c95e89d3 to bob@host-b  finished  schema change
-d06462d4-2e6f-4b54-b25c-fe2f4dbecff9 to bob@host-b  waiting  for later
-a8d239e7-c1f2-4d9d-b87e-c882ecb54d70 to dan@host-b  waiting (no door is configured for client other)  no way in
+85e03f3f-a485-423f-bdcf-fd81c8407592 to bob@host-b  finished  schema change
+53d9f467-4ab2-4d45-9c20-6d4282c31cfd to bob@host-b  waiting  for later
+4e9a8d10-f0dd-4069-8c12-1e0290141856 to dan@host-b  waiting (no door is configured for client other)  no way in
 [exit 0]
 
 [1mhost-b$ agent-wake session retire bob[0m
 agent-wake: refused: mail still waits for bob
-  d06462d4-2e6f-4b54-b25c-fe2f4dbecff9 from ann@host-a  for later
+  53d9f467-4ab2-4d45-9c20-6d4282c31cfd from ann@host-a  for later
 [exit 2]
 
-[1mhost-b$ agent-wake close d06462d4-2e6f-4b54-b25c-fe2f4dbecff9 --reason "no longer needed"[0m
+[1mhost-b$ agent-wake close 53d9f467-4ab2-4d45-9c20-6d4282c31cfd --reason "no longer needed"[0m
 [exit 0]
 
 [1mhost-b$ agent-wake session retire bob[0m
@@ -32,4 +32,4 @@ agent-wake: refused: session bob@host-b is retired
 host-a  ok  receiver connected
 host-b  LATE  NO RECEIVER; dan waits for 361 s
 host-c  LATE  NO RECEIVER
-[exit 0]
+[exit 1]

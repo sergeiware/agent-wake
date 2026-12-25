@@ -129,7 +129,7 @@ def main(folder):
             "different text",
         )
         three.run(a, f"agent-wake done {message}")
-        three.run(b, "agent-wake receive")
+        three.run(b, "agent-wake receive & sleep 3; kill $!")
         three.save()
 
         four = Screen("04-waiting-and-retire")

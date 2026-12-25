@@ -14,14 +14,15 @@ agent-wake send: error: argument --to: 'bob' is not NAME@HOST
 agent-wake: refused: the origin is not NAME@HOST
 [exit 2]
 
-[1mhost-a$ echo "different text" | agent-wake send --to bob@host-b --subject other --id 0061d6a5-0896-4330-9a6b-8f43c95e89d3[0m
-agent-wake: refused: id 0061d6a5-0896-4330-9a6b-8f43c95e89d3 already belongs to another message
+[1mhost-a$ echo "different text" | agent-wake send --to bob@host-b --subject other --id 85e03f3f-a485-423f-bdcf-fd81c8407592[0m
+agent-wake: refused: id 85e03f3f-a485-423f-bdcf-fd81c8407592 already belongs to another message
 [exit 2]
 
-[1mhost-a$ agent-wake done 0061d6a5-0896-4330-9a6b-8f43c95e89d3[0m
-agent-wake: refused: no message 0061d6a5-0896-4330-9a6b-8f43c95e89d3 was sent to this host
+[1mhost-a$ agent-wake done 85e03f3f-a485-423f-bdcf-fd81c8407592[0m
+agent-wake: refused: no message 85e03f3f-a485-423f-bdcf-fd81c8407592 was sent to this host
 [exit 2]
 
-[1mhost-b$ agent-wake receive[0m
-agent-wake: another receiver is running on this host
-[exit 1]
+[1mhost-b$ agent-wake receive & sleep 3; kill $![0m
+agent-wake: another receiver is connected for host-b; trying again in 1 s
+agent-wake: another receiver is connected for host-b; trying again in 2 s
+[exit 0]
