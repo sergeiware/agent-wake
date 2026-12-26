@@ -10,7 +10,7 @@ from mail_stand_ins import (
     eventually,
 )
 
-from agent_wake.mail.store import RECEIVER, PostgresStore
+from agent_wake.mail.store import RECEIVER, PostgresStore, Unavailable
 
 psycopg = pytest.importorskip("psycopg")
 
@@ -266,3 +266,50 @@ def test_given_a_listening_host_when_mail_arrives_then_the_bell_rings_without_co
         heard = eventually(lambda: list(listener.notifies(timeout=0.1)))
 
     assert [(one.channel, one.payload) for one in heard] == [("mail_host-b", "")]
+
+
+def test_given_a_receiver_when_a_second_or_an_old_one_starts_then_it_is_refused(
+    database, login
+):
+    first = PostgresStore.connect(database.dsn(HOSTS["host-b"]), program=RECEIVER)
+    second = PostgresStore.connect(database.dsn(HOSTS["host-b"]), program=RECEIVER)
+    old = (
+        "SELECT pg_try_advisory_lock(hashtextextended('agent-wake-receiver host-b', 0))"
+    )
+    try:
+        first.listen()
+        with pytest.raises(Unavailable, match="another receiver"):
+            second.listen()
+        assert login("b", old) == [(False,)]
+    finally:
+        first.connection.close()
+        second.connection.close()
+
+
+def test_given_named_locks_when_a_host_takes_one_then_no_receiver_key_is_held(
+    database, login
+):
+    name = "agent-wake-receiver host-b"
+    assert login("a", "SELECT mail.try_named_lock(%s)", name) == [(True,)]
+    with psycopg.connect(database.dsn("login_a")) as again:
+        twin = again.execute("SELECT mail.try_named_lock(%s)", (name,)).fetchall()
+        assert twin == [(False,)]
+    with psycopg.connect(database.dsn("login_c")) as holder:
+        holder.execute("SELECT mail.named_xact_lock(%s)", (name,))
+        held = holder.execute(
+            "SELECT objsubid FROM pg_locks"
+            " WHERE locktype = 'advisory' AND pid = pg_backend_pid()"
+        ).fetchall()
+        assert held == [(2,)]
+        with pytest.raises(psycopg.errors.QueryCanceled):
+            login(
+                "a",
+                "SET statement_timeout = 500; SELECT mail.named_xact_lock('%s')" % name,
+            )
+    login("a", "SET statement_timeout = 0")
+    assert login("b", "SELECT mail.try_named_lock(%s)", name) == [(True,)]
+    store = PostgresStore.connect(database.dsn(HOSTS["host-b"]), program=RECEIVER)
+    try:
+        store.listen()
+    finally:
+        store.connection.close()

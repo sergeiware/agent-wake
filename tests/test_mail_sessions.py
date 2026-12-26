@@ -149,6 +149,9 @@ def test_schema_upgrades_existing_hosts_and_can_be_reapplied(request):
             ALTER TABLE mail.hosts ENABLE ROW LEVEL SECURITY;
             CREATE TABLE mail.sessions (host text REFERENCES mail.hosts, name text,
                 client text, state text, started_at timestamptz, PRIMARY KEY (host, name));
+            CREATE FUNCTION mail.my_host() RETURNS text
+                LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS
+                $$ SELECT host FROM mail.hosts WHERE login = session_user $$;
             CREATE FUNCTION mail.receiver_connected() RETURNS void
                 LANGUAGE sql SECURITY DEFINER SET search_path = '' AS
                 $$ UPDATE mail.hosts SET connected_at = now() WHERE login = session_user $$;
@@ -169,7 +172,13 @@ def test_schema_upgrades_existing_hosts_and_can_be_reapplied(request):
         with psycopg.connect(database.dsn("login_a"), autocommit=True) as receiver:
             receiver.execute("SELECT mail.receiver_connected()")
             [first] = receiver.execute("SELECT * FROM mail.session_status").fetchall()
+            locks = (
+                "SELECT mail.claim_receiver(), mail.try_named_lock('n'),"
+                " mail.named_xact_lock('n')"
+            )
+            assert receiver.execute(locks).fetchall() == [(True, True, None)]
             database.admin(schema)
+            assert receiver.execute(locks).fetchall() == [(True, True, None)]
             assert receiver.execute("SELECT * FROM mail.session_status").fetchall() == [
                 first
             ]
