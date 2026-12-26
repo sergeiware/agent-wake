@@ -154,7 +154,9 @@ class PostgresStore:
         connection.add_notify_handler(self._ring)
 
     @classmethod
-    def connect(cls, database: str, *, program="agent-wake") -> PostgresStore:
+    def connect(
+        cls, database: str, *, program="agent-wake", connect_timeout=None
+    ) -> PostgresStore:
         try:
             import psycopg
             from psycopg.rows import scalar_row
@@ -172,7 +174,7 @@ class PostgresStore:
             connection = psycopg.connect(
                 database,
                 autocommit=True,
-                connect_timeout=CONNECT_S,
+                connect_timeout=connect_timeout or CONNECT_S,
                 application_name=program,
             )
             try:
@@ -287,6 +289,10 @@ class PostgresStore:
     def _ring(self, _notice):
         self._rung = True
 
+    def heartbeat(self):
+        with _database():
+            self.connection.execute("SELECT mail.receiver_seen()")
+
     def waiting(self) -> list[Message]:
         """Every message for this host that is neither delivered nor finished."""
         # Cleared before the read: a bell during it belongs to the next round.
@@ -319,15 +325,15 @@ class PostgresStore:
         return self._rung
 
     def _mark(self, change, id, *values):
-        with _database():
-            return (
-                self.connection.execute(
-                    f"UPDATE mail.messages SET {change}"
-                    f" WHERE id = %s AND to_host = %s AND {WAITING}",
-                    (*values, id, self.host),
-                ).rowcount
-                == 1
-            )
+        with _database(), self.connection.transaction():
+            changed = self.connection.execute(
+                f"UPDATE mail.messages SET {change}"
+                f" WHERE id = %s AND to_host = %s AND {WAITING}",
+                (*values, id, self.host),
+            ).rowcount
+            if changed:
+                self.heartbeat()
+        return changed == 1
 
     def attempt(self, id) -> bool:
         """Count an attempt before the client is touched; False if nothing waits any more."""
@@ -388,6 +394,13 @@ class PostgresStore:
 
     # Sessions
 
+    def sessions(self):
+        from psycopg.rows import dict_row
+
+        query = "SELECT * FROM mail.session_status ORDER BY host, name"
+        with _database(), self.connection.cursor(row_factory=dict_row) as cursor:
+            return cursor.execute(query).fetchall()
+
     def publish(self, sessions: list[tuple]):
         """Make this host's session rows equal ``(name, client, state, started_at)``."""
         if sessions == self._published:
@@ -409,6 +422,7 @@ class PostgresStore:
                        WHERE host = %s AND state = 'up' AND name <> ALL(%s)""",
                     (self.host, [name for name, *_ in sessions]),
                 )
+            self.heartbeat()
         self._published = sessions
 
     def retire(self, name, forget) -> bool:

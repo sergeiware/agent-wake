@@ -262,6 +262,7 @@ gives a session one message every 2.5 seconds, and up to 25 at once after a quie
 |---|---|
 | `agent-wake session up NAME --client CLIENT --pid PID [--session-id ID]` | Written by whatever launches a session. The session counts as running while that process lives. |
 | `agent-wake session retire NAME` | Closes a name for new mail. Refuses, with a list, while mail still waits for it. |
+| `agent-wake sessions --json` | Lists every host's sessions with their state, start time, and host's last receiver activity. |
 | `agent-wake inbox [--all]`, `agent-wake sent` | A session's messages, with their text if `--json` is given. The session's name comes from `AGENT_WAKE_SESSION` or `--name`. |
 | `agent-wake done ID [--result TEXT]` | The session has handled the message. |
 | `agent-wake close ID --reason TEXT` | Finishes a message that cannot be delivered. |
@@ -280,6 +281,8 @@ To set it up:
 
 1. Create a database named `mail`, and run
    [`schema.sql`](src/agent_wake/mail/schema.sql) in it as its owner.
+   Rerun the same script to upgrade an existing mail database. The receiver records its
+   activity when it connects, when it writes, and every five minutes while idle.
 2. Add one login per host. The login decides which host a sender is, so it cannot be faked:
 
    ```sql

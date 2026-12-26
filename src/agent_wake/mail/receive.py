@@ -29,6 +29,7 @@ VANISHED = (60, 300, 1500, 3600)
 #: How many messages a session may have without showing them: what can be lost with it.
 UNDER_WAY = 5
 RECONNECT_MAX_S = 30
+HEARTBEAT_S = 5 * 60
 
 
 def next_look(age: float) -> float:
@@ -234,6 +235,7 @@ def serve(connect, records: Records, doors: dict[str, Door]):
             with connect() as store:
                 # Listen and watch before the first read, so nothing falls between them.
                 store.listen()
+                heartbeat_at = time.monotonic() + HEARTBEAT_S
                 records.read()
                 watch = native_watch(records.folder, entry_changes=True)
                 receiver = Receiver(store, records, doors)
@@ -241,6 +243,12 @@ def serve(connect, records: Records, doors: dict[str, Door]):
                     log(f"receiving for {store.host}")
                     while True:
                         wait = receiver.round()
+                        now = time.monotonic()
+                        if now >= heartbeat_at:
+                            store.heartbeat()
+                            heartbeat_at = now + HEARTBEAT_S
+                        idle = heartbeat_at - now
+                        wait = idle if wait is None else min(wait, idle)
                         delay = 1
                         folder = watch.readable_handles()
                         ready = store.wait_for_change(
