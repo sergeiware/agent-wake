@@ -149,6 +149,9 @@ def test_schema_upgrades_existing_hosts_and_can_be_reapplied(request):
             ALTER TABLE mail.hosts ENABLE ROW LEVEL SECURITY;
             CREATE TABLE mail.sessions (host text REFERENCES mail.hosts, name text,
                 client text, state text, started_at timestamptz, PRIMARY KEY (host, name));
+            CREATE FUNCTION mail.my_host() RETURNS text
+                LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS
+                $$ SELECT host FROM mail.hosts WHERE login = session_user $$;
             CREATE FUNCTION mail.receiver_connected() RETURNS void
                 LANGUAGE sql SECURITY DEFINER SET search_path = '' AS
                 $$ UPDATE mail.hosts SET connected_at = now() WHERE login = session_user $$;

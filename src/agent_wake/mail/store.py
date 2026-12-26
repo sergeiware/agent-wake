@@ -275,10 +275,7 @@ class PostgresStore:
                 self.connection.execute(
                     "SELECT set_config(%s, %s, false)", (name, value)
                 )
-            [alone] = self.connection.execute(
-                "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))",
-                (f"{RECEIVER} {self.host}",),
-            ).fetchone()
+            [alone] = self.connection.execute("SELECT mail.claim_receiver()").fetchone()
             if not alone:
                 raise Unavailable(f"another receiver is connected for {self.host}")
             self.connection.execute("SELECT mail.receiver_connected()")

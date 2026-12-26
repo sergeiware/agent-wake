@@ -169,4 +169,12 @@ CREATE OR REPLACE VIEW mail.session_status AS
 REVOKE ALL ON FUNCTION mail.receiver_connected(), mail.receiver_seen() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION mail.receiver_connected(), mail.receiver_seen() TO mail_host;
 GRANT SELECT ON mail.session_status TO mail_host;
+CREATE OR REPLACE FUNCTION mail.claim_receiver() RETURNS boolean LANGUAGE sql SECURITY DEFINER
+SET search_path = '' AS $$ SELECT pg_try_advisory_lock(hashtextextended('agent-wake-receiver ' || mail.my_host(), 0)) $$;
+CREATE OR REPLACE FUNCTION mail.try_named_lock(name text) RETURNS boolean LANGUAGE sql SECURITY DEFINER
+SET search_path = '' AS $$ SELECT pg_try_advisory_lock(hashtextextended('agent-wake-named ' || mail.my_host() || name, 0)) $$;
+CREATE OR REPLACE FUNCTION mail.named_xact_lock(name text) RETURNS void LANGUAGE sql SECURITY DEFINER
+SET search_path = '' AS $$ SELECT pg_advisory_xact_lock(hashtextextended('agent-wake-named ' || name, 0)) $$;
+REVOKE ALL ON FUNCTION mail.claim_receiver(), mail.try_named_lock, mail.named_xact_lock FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION mail.claim_receiver(), mail.try_named_lock, mail.named_xact_lock TO mail_host;
 COMMIT;
