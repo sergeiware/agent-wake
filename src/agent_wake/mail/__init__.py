@@ -52,14 +52,14 @@ def settings(environ=None) -> dict:
     return {"database": DATABASE, **document}
 
 
-def ask(operation, *, patience: float = 0):
+def ask(operation, *, patience: float = 0, **connection):
     """Run ``operation(store)`` on its own connection, again until ``patience`` is spent."""
     database = settings()["database"]
     deadline = time.monotonic() + patience
     delay, unsure = 1, False
     while True:
         try:
-            with PostgresStore.connect(database) as store:
+            with PostgresStore.connect(database, **connection) as store:
                 return operation(store)
         except Unavailable as exc:
             unsure = unsure or exc.unsure

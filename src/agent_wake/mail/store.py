@@ -154,7 +154,9 @@ class PostgresStore:
         connection.add_notify_handler(self._ring)
 
     @classmethod
-    def connect(cls, database: str, *, program="agent-wake") -> PostgresStore:
+    def connect(
+        cls, database: str, *, program="agent-wake", connect_timeout=None
+    ) -> PostgresStore:
         try:
             import psycopg
             from psycopg.rows import scalar_row
@@ -172,7 +174,7 @@ class PostgresStore:
             connection = psycopg.connect(
                 database,
                 autocommit=True,
-                connect_timeout=CONNECT_S,
+                connect_timeout=connect_timeout or CONNECT_S,
                 application_name=program,
             )
             try:

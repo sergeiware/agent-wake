@@ -126,10 +126,6 @@ def test_sessions_fails_quickly_with_a_reason_when_the_server_is_unreachable(
     assert time.monotonic() - started < 5
     assert result.returncode != 0 and result.stdout == ""
     assert "cannot reach the message database" in result.stderr
-    reason = (
-        "timed out" if listening else "PostgreSQL did not complete the session query"
-    )
-    assert reason in result.stderr
 
 
 def test_schema_upgrades_existing_hosts_and_can_be_reapplied(short_socket_dir):

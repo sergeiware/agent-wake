@@ -10,7 +10,6 @@ from dataclasses import asdict, is_dataclass
 from uuid import UUID, uuid4
 
 from .. import mail
-from ..waiting import wait_for_result
 from .doors import open_doors
 from .receive import serve
 from .sessions import Records
@@ -213,13 +212,7 @@ def _session_up(args):
 
 
 def _sessions(_args):
-    try:
-        rows = wait_for_result(lambda: mail.ask(PostgresStore.sessions), timeout=4)
-    except TimeoutError:
-        raise Unavailable("the session query timed out") from None
-    except Unavailable:
-        raise Unavailable("PostgreSQL did not complete the session query") from None
-    _print_json(rows)
+    _print_json(mail.ask(PostgresStore.sessions, connect_timeout=4))
     return 0
 
 
