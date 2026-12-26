@@ -291,6 +291,9 @@ def test_given_named_locks_when_a_host_takes_one_then_no_receiver_key_is_held(
 ):
     name = "agent-wake-receiver host-b"
     assert login("a", "SELECT mail.try_named_lock(%s)", name) == [(True,)]
+    with psycopg.connect(database.dsn("login_a")) as again:
+        twin = again.execute("SELECT mail.try_named_lock(%s)", (name,)).fetchall()
+        assert twin == [(False,)]
     with psycopg.connect(database.dsn("login_c")) as holder:
         holder.execute("SELECT mail.named_xact_lock(%s)", (name,))
         held = holder.execute(
