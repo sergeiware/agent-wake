@@ -128,11 +128,11 @@ def test_sessions_fails_quickly_with_a_reason_when_the_server_is_unreachable(
     assert "cannot reach the message database" in result.stderr
 
 
-def test_schema_upgrades_existing_hosts_and_can_be_reapplied(short_socket_dir):
+def test_schema_upgrades_existing_hosts_and_can_be_reapplied(request):
     binaries = server_binaries()
     if binaries is None or os.name == "nt":
         pytest.skip("no PostgreSQL server binaries on this machine")
-    database = Cluster(short_socket_dir, binaries)
+    database = Cluster(request.getfixturevalue("short_socket_dir"), binaries)
     try:
         database.admin_sql("CREATE DATABASE mail")
         database.admin("""
