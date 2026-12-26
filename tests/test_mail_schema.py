@@ -291,7 +291,19 @@ def test_given_named_locks_when_a_host_takes_one_then_no_receiver_key_is_held(
 ):
     name = "agent-wake-receiver host-b"
     assert login("a", "SELECT mail.try_named_lock(%s)", name) == [(True,)]
-    login("a", "SELECT mail.named_xact_lock(%s)", name)
+    with psycopg.connect(database.dsn("login_c")) as holder:
+        holder.execute("SELECT mail.named_xact_lock(%s)", (name,))
+        held = holder.execute(
+            "SELECT objsubid FROM pg_locks"
+            " WHERE locktype = 'advisory' AND pid = pg_backend_pid()"
+        ).fetchall()
+        assert held == [(2,)]
+        with pytest.raises(psycopg.errors.QueryCanceled):
+            login(
+                "a",
+                "SET statement_timeout = 500; SELECT mail.named_xact_lock('%s')" % name,
+            )
+    login("a", "SET statement_timeout = 0")
     assert login("b", "SELECT mail.try_named_lock(%s)", name) == [(True,)]
     store = PostgresStore.connect(database.dsn(HOSTS["host-b"]), program=RECEIVER)
     try:
