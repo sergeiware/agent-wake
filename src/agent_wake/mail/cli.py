@@ -1,4 +1,4 @@
-"""The mail commands: send, done, close, inbox, sent, health, session and receive."""
+"""The mail commands: send, done, close, inbox, sent, health, sessions and receive."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from dataclasses import asdict, is_dataclass
 from uuid import UUID, uuid4
 
 from .. import mail
+from ..waiting import wait_for_result
 from .doors import open_doors
 from .receive import serve
 from .sessions import Records
@@ -75,6 +76,10 @@ def add_parsers(commands):
     )
     for parser in (send, inbox, sent, health):
         parser.add_argument("--json", action="store_true", help="print JSON")
+    sessions = add("sessions", _sessions, "list sessions on every host")
+    sessions.add_argument(
+        "--json", action="store_true", required=True, help="print JSON"
+    )
     session = add("session", None, "write or retire a session record")
     actions = session.add_subparsers(dest="action", metavar="ACTION", required=True)
     up = actions.add_parser("up", help="record the process that runs a session")
@@ -204,6 +209,17 @@ def _session_up(args):
     Records().up(
         args.name, args.client, args.pid, session_id=args.session_id, pane=args.pane
     )
+    return 0
+
+
+def _sessions(_args):
+    try:
+        rows = wait_for_result(lambda: mail.ask(PostgresStore.sessions), timeout=4)
+    except TimeoutError:
+        raise Unavailable("the session query timed out") from None
+    except Unavailable:
+        raise Unavailable("PostgreSQL did not complete the session query") from None
+    _print_json(rows)
     return 0
 
 

@@ -1,4 +1,8 @@
--- Run once by the cluster owner, connected to the empty database "mail".
+-- Run by the cluster owner, connected to the database "mail". Rerun to upgrade.
+BEGIN;
+
+DO $bootstrap$ BEGIN
+IF to_regclass('mail.hosts') IS NULL THEN
 CREATE ROLE mail_owner NOLOGIN;
 CREATE ROLE mail_host NOLOGIN;            -- every host login is a member of this role
 
@@ -7,7 +11,7 @@ GRANT CONNECT ON DATABASE mail TO mail_host;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 CREATE SCHEMA mail AUTHORIZATION mail_owner;
 GRANT USAGE ON SCHEMA mail TO mail_host;
-SET ROLE mail_owner;
+SET LOCAL ROLE mail_owner;
 
 CREATE TABLE mail.hosts (
     host         text PRIMARY KEY CHECK (host ~ '^[a-z0-9][a-z0-9-]{0,56}$'),
@@ -21,11 +25,6 @@ CREATE TABLE mail.hosts (
 CREATE FUNCTION mail.my_host() RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS
 $$ SELECT host FROM mail.hosts WHERE login = session_user $$;
-
--- Called by the receiver each time it connects.
-CREATE FUNCTION mail.receiver_connected() RETURNS void
-LANGUAGE sql SECURITY DEFINER SET search_path = '' AS
-$$ UPDATE mail.hosts SET connected_at = now() WHERE login = session_user $$;
 
 CREATE TABLE mail.sessions (
     host       text NOT NULL DEFAULT mail.my_host() REFERENCES mail.hosts,
@@ -141,8 +140,7 @@ CREATE POLICY messages_mark  ON mail.messages FOR UPDATE TO mail_host
     USING (to_host = (SELECT mail.my_host())) WITH CHECK (to_host = (SELECT mail.my_host()));
 
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA mail FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION mail.my_host(), mail.receiver_connected(), mail.health()
-    TO mail_host;
+GRANT EXECUTE ON FUNCTION mail.my_host(), mail.health() TO mail_host;
 GRANT SELECT ON mail.sessions, mail.messages TO mail_host;
 GRANT INSERT (name, client, state, started_at), UPDATE (client, state, started_at)
     ON mail.sessions TO mail_host;
@@ -151,4 +149,24 @@ GRANT INSERT (id, from_name, origin, to_host, to_name, subject, body, reply_to, 
     ON mail.messages TO mail_host;
 GRANT UPDATE (attempts, attempted_at, queued_at, last_error, delivered_at, finished_at, result)
     ON mail.messages TO mail_host;
-RESET ROLE;
+END IF;
+END $bootstrap$;
+SET LOCAL ROLE mail_owner;
+ALTER TABLE mail.hosts ADD COLUMN IF NOT EXISTS last_seen timestamptz;
+
+CREATE OR REPLACE FUNCTION mail.receiver_connected() RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = ''
+AS $$ UPDATE mail.hosts SET connected_at = now(), last_seen = now() WHERE login = session_user $$;
+CREATE OR REPLACE FUNCTION mail.receiver_seen() RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = ''
+AS $$ UPDATE mail.hosts SET last_seen = now() WHERE login = session_user $$;
+
+-- Hosts already see all session rows. Add only the activity timestamp from hosts.
+CREATE OR REPLACE VIEW mail.session_status AS
+    SELECT s.host, s.name, s.client, s.state, s.started_at, h.last_seen
+    FROM mail.sessions s JOIN mail.hosts h ON h.host = s.host;
+
+REVOKE ALL ON FUNCTION mail.receiver_connected(), mail.receiver_seen() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION mail.receiver_connected(), mail.receiver_seen() TO mail_host;
+GRANT SELECT ON mail.session_status TO mail_host;
+COMMIT;

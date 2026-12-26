@@ -12,6 +12,21 @@ import selectors
 import socket
 import stat
 import threading
+from concurrent.futures import Future
+
+
+def wait_for_result(operation, timeout):
+    """Bound a CLI's wait for blocking work that cannot be cancelled in the driver."""
+    result = Future()
+
+    def run():
+        try:
+            result.set_result(operation())
+        except Exception as exc:
+            result.set_exception(exc)
+
+    threading.Thread(target=run, daemon=True).start()
+    return result.result(timeout=timeout)
 
 
 def _always_readable(fd):
