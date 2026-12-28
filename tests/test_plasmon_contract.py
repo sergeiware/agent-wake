@@ -1,4 +1,4 @@
-"""Enno v1.1 module contract verification for agent-wake."""
+"""Plasmon v1.1 module contract verification for agent-wake."""
 
 from __future__ import annotations
 
@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from agent_wake.enno_module import get_api, get_manifest
+from agent_wake.plasmon_module import get_api, get_manifest
 
 
-def test_enno_manifest_and_api_adapter(tmp_path: Path) -> None:
+def test_plasmon_manifest_and_api_adapter(tmp_path: Path) -> None:
     manifest_path = get_manifest()
     assert manifest_path.is_file()
     api = get_api()
@@ -19,10 +19,10 @@ def test_enno_manifest_and_api_adapter(tmp_path: Path) -> None:
     assert written.is_file()
 
 
-def test_enno_contract_suite_passes() -> None:
-    enno_contracts = pytest.importorskip("enno.contracts")
+def test_plasmon_contract_suite_passes() -> None:
+    plasmon_contracts = pytest.importorskip("plasmon.contracts")
     manifest_path = get_manifest()
-    report = enno_contracts.run_module_contract_suite(
+    report = plasmon_contracts.run_module_contract_suite(
         manifest_path,
         module_root=manifest_path.parent,
         cli_argv=[sys.executable, "-m", "agent_wake.cli"],

@@ -1,4 +1,4 @@
-"""Enno v1.1 module entrypoint and typed API adapter for agent-wake."""
+"""Plasmon v1.1 module entrypoint and typed API adapter for agent-wake."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ class _AgentWakeModuleAPI:
 
 
 def get_manifest() -> Path:
-    return Path(__file__).resolve().parents[2] / "enno.module.toml"
+    return Path(__file__).resolve().parents[2] / "plasmon.module.toml"
 
 
 def get_api() -> AgentWakeAPI:

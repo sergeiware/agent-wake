@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sergeiware.dev/enno/modules/agent-wake/config/v1.json",
+  "$id": "https://sergeiware.dev/plasmon/modules/agent-wake/config/v1.json",
   "title": "Agent Wake Configuration",
   "type": "object",
   "properties": {

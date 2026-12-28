@@ -39,8 +39,8 @@ pickup = "agent_wake.pickup:PickupChannelProvider"
 [project.entry-points."agent_wake.health_readers"]
 file = "agent_wake.fallback:FileEventPathReader"
 
-[project.entry-points."enno.modules"]
-agent-wake = "agent_wake.enno_module:get_manifest"
+[project.entry-points."plasmon.modules"]
+agent-wake = "agent_wake.plasmon_module:get_manifest"
 
 [dependency-groups]
 dev = ["agent-wake[mail]", "pytest>=8", "ruff>=0.8"]
