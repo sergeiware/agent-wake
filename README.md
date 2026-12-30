@@ -253,10 +253,18 @@ again when the session was idle for a minute without a trace of it, or when Clau
 started again. The client may still hold the first copy: a Codex session that a person
 interrupted with Esc does. The text tells the session that a known id is the same message.
 
-Mail for one session goes out in order, except that a message which is refused four times, or
-which a prompt hook blocks, no longer holds up the others. `agent-wake sent` shows the
-reason. Claude Code silently drops messages that come too fast, so after a start the receiver
-gives a session one message every 2.5 seconds, and up to 25 at once after a quiet minute.
+When several messages wait for one session, they go in as one text: a line with their number,
+then each message with its own id, reply line and done line. Work goes first, then the rest,
+oldest first in each group. A text holds at most 50 messages and about 120 kB; the rest go in
+the next one. Each message is still marked delivered on its own. If a text of several is
+refused, blocked by a prompt hook or lost, its messages are then handed over one by one. Codex
+keeps its queue on disk, so there a stored text that did not run is started again as it was.
+
+A message which is refused four times, or which a prompt hook blocks, does not hold up the
+others. `agent-wake sent` shows the reason. A session may have 5 texts that it has not shown;
+mail that arrives meanwhile collects for the next one. Claude Code silently drops texts that
+come too fast, so after a start the receiver gives a session one text every 2.5 seconds, and
+up to 25 at once after a quiet minute.
 
 | Command | What it does |
 |---|---|
@@ -274,7 +282,8 @@ is reached through `codex queue` and its app server.
 
 agy has no socket or queue, so a line is typed into it by a command that you name under
 `[agy]`. The line points at a file with the whole message, and the message counts as
-delivered once agy's own conversation log shows the line as typed input. Without a command,
+delivered once agy's own conversation log shows the line as typed input. For several messages
+the line points at one file that holds them all. Without a command,
 mail for agy sessions waits and `agent-wake sent` says why.
 
 To set it up:

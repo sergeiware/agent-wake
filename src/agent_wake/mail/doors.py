@@ -6,6 +6,7 @@ Nothing outside this module knows which client a session runs.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -35,6 +36,9 @@ BLOCK = 1 << 20
 #: Linux takes no command argument over 128 KiB. A body of 64 KiB passes this only when it
 #: has tens of thousands of lines, since each line is quoted.
 TEXT_MAX = 120_000
+#: The first line of a text that holds several messages, and how one is recognised.
+SEVERAL = "{} messages from other sessions, not from the user."
+SEVERAL_OPENING = re.compile(SEVERAL.format(r"\d+").replace(".", r"\.") + r"\n\n")
 
 
 @dataclass(frozen=True)
@@ -62,11 +66,14 @@ class Look:
 
 
 class Door(Protocol):
+    #: Whether the client stores a text until it runs: a lost one is then given again whole.
+    keeps_queue: bool
+
     def pause(self, session: Session) -> float:
         """Seconds until the client takes another message; 0 or less is now."""
 
-    def send(self, session: Session, message: Message) -> Sent:
-        """Hand over ``render(message)`` without waiting for the model."""
+    def send(self, session: Session, *messages: Message) -> Sent:
+        """Hand over ``render_all(messages)`` without waiting for the model."""
 
     def look(self, session: Session, message: Message) -> Look:
         """What became of a message that was handed over ``message.attempt_age`` ago."""
@@ -114,9 +121,33 @@ def _opening(message: Message) -> str:
     )
 
 
+def render_all(messages: Sequence[Message]) -> str:
+    """One message as it is, or several in one text behind a line with their number."""
+    if len(messages) == 1:
+        return render(messages[0])
+    return "\n\n".join([SEVERAL.format(len(messages)), *map(render, messages)])
+
+
+def fitting(messages: Sequence[Message]) -> int:
+    """How many of the leading messages one text holds: at least one."""
+    size = len(SEVERAL.format(len(messages)))
+    for count, message in enumerate(messages):
+        size += 2 + len(render(message).encode())
+        if size > TEXT_MAX:
+            return max(count, 1)
+    return len(messages)
+
+
 def opens_with(text: str, message: Message) -> bool:
-    """Whether the text is this message, and not one that mentions or quotes it."""
-    return text.startswith(f"Message {message.id} from ")
+    """Whether the text is or holds this message; mentioning or quoting it is neither.
+
+    In a text of several, only ``render`` can start a line that follows an empty one with
+    "Message": bodies are quoted, and the subject and names are one line each.
+    """
+    opening = f"Message {message.id} from "
+    if SEVERAL_OPENING.match(text):
+        return f"\n\n{opening}" in text
+    return text.startswith(opening)
 
 
 def _text(content) -> str:
@@ -170,6 +201,7 @@ class ClaudeDoor:
     INTRODUCTION = re.compile(r"[^\n]*\bsent a message\b[^\n]*:\n")
     #: Measured: it takes 30 messages from one process, and one more every 2 seconds.
     BURST, REFILL_S = 25, 2.5
+    keeps_queue = False
 
     def __init__(self, home: str | Path | None = None):
         self.home = Path(
@@ -198,7 +230,7 @@ class ClaudeDoor:
             return None
         return next(self.home.glob(f"projects/*/{session_id}.jsonl"), None)
 
-    def send(self, session, message):
+    def send(self, session, *messages):
         if not hasattr(socket, "AF_UNIX"):
             return Sent(False, "this door needs Unix sockets")
         try:
@@ -208,15 +240,18 @@ class ClaudeDoor:
         path = live.get("messagingSocketPath")
         if not isinstance(path, str):
             return Sent(False, "the session has no message socket")
-        self.readings.pop(message.id, None)
-        if transcript := self._transcript(live.get("sessionId")):
-            self.readings[message.id] = {transcript: transcript.stat().st_size}
+        transcript = self._transcript(live.get("sessionId"))
+        size = transcript.stat().st_size if transcript else 0
+        for message in messages:
+            self.readings.pop(message.id, None)
+            if transcript:
+                self.readings[message.id] = {transcript: size}
         self.pause(session)
         process = session.pid, session.pid_started
         self.rested_at[process] = (
             max(self.rested_at[process], time.monotonic()) + self.REFILL_S
         )
-        said = {"role": "user", "content": render(message)}
+        said = {"role": "user", "content": render_all(messages)}
         connected = False
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
@@ -318,6 +353,8 @@ class CodexDoor:
     queue on disk, so a new process alone does not mean that a message is lost.
     """
 
+    keeps_queue = True
+
     def __init__(
         self, command: Sequence[str] = ("codex",), app_server: str | None = None
     ):
@@ -332,12 +369,12 @@ class CodexDoor:
     def pause(self, _session):
         return 0
 
-    def send(self, session, message):
-        thread, text = session.session_id, render(message)
+    def send(self, session, *messages):
+        thread, text = session.session_id, render_all(messages)
         if not thread:
             return Sent(False, "the session record has no Codex session id")
-        if message.attempts and message.last_error is None:
-            return self._start(thread, message, text)
+        if all(one.attempts and one.last_error is None for one in messages):
+            return self._start(thread, messages[0], text)
         # A status that cannot be read counts as busy, which only means a longer wait.
         with contextlib.suppress(Exception):
             ask(self.app_server, lambda call: self._busy(call, thread))
@@ -426,6 +463,7 @@ class AgyDoor:
     """
 
     LOGS = "brain/*/.system_generated/logs/transcript.jsonl"
+    keeps_queue = False
 
     def __init__(
         self,
@@ -445,16 +483,30 @@ class AgyDoor:
     def pause(self, _session):
         return 0
 
-    def send(self, session, message):
+    def _write(self, path, text):
+        path.touch(mode=0o600)
+        path.write_text(text + "\n", encoding="utf-8")
+
+    def send(self, session, *messages):
         if not self.command:
             return Sent(False, "set [agy] command to type into agy sessions")
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        whole = self.folder / f"{message.id}.txt"
-        line = self.folder / f"{message.id}.line"
-        line_text = f"{_opening(message)} Read {whole} and act on it."
-        for path, text in ((whole, render(message)), (line, line_text)):
-            path.touch(mode=0o600)
-            path.write_text(text + "\n", encoding="utf-8")
+        if len(messages) == 1:
+            name, opening, act = messages[0].id, _opening(messages[0]), "it"
+        else:
+            # Named by its members, so no other text is ever typed as the same line.
+            ids = ",".join(str(one.id) for one in messages)
+            name = f"batch-{hashlib.sha256(ids.encode()).hexdigest()[:16]}"
+            opening, act = SEVERAL.format(len(messages)), "each"
+        whole = self.folder / f"{name}.txt"
+        line = self.folder / f"{name}.line"
+        line_text = f"{opening} Read {whole} and act on {act}."
+        self._write(whole, render_all(messages))
+        self._write(line, line_text)
+        if len(messages) > 1:
+            # The typed line names none of them: each keeps it, for ``look``.
+            for message in messages:
+                self._write(self.folder / f"{message.id}.line", line_text)
         argv = [
             part.replace("{name}", session.name).replace("{line_file}", str(line))
             for part in self.command
@@ -483,6 +535,11 @@ class AgyDoor:
         since = time.time() - message.attempt_age - START_S
         read = self.readings.setdefault(message.id, {})
         needle = str(message.id).encode()
+        try:
+            pointer = self.folder / f"{message.id}.line"
+            typed = pointer.read_text(encoding="utf-8").strip()
+        except OSError:
+            typed = ""
         for path in self.home.glob(self.LOGS):
             if path not in read:
                 if path.stat().st_mtime < since:
@@ -495,7 +552,9 @@ class AgyDoor:
                     if not row.endswith(b"\n"):
                         break
                     read[path] += len(row)
-                    if needle in row and self._is_typed(row, message):
+                    if (needle in row or b"batch-" in row) and self._is_typed(
+                        row, message, typed
+                    ):
                         self.readings.pop(message.id, None)
                         return Look(State.SEEN)
         quiet = self._quiet_for(session)
@@ -505,13 +564,13 @@ class AgyDoor:
         )
         return Look(State.ABSENT if lost else State.QUEUED, busy)
 
-    def _is_typed(self, row, message) -> bool:
+    def _is_typed(self, row, message, typed) -> bool:
         try:
             row = json.loads(row)
             if row["type"] != "USER_INPUT":
                 return False
             text = row["content"].removeprefix("<USER_REQUEST>").lstrip()
-            return opens_with(text, message)
+            return opens_with(text, message) or bool(typed) and text.startswith(typed)
         except (ValueError, KeyError, TypeError, AttributeError):
             return False
 
