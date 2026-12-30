@@ -1,6 +1,6 @@
 schema_version = "1.1"
 name = "agent-wake"
-version = "0.1.17"
+version = "0.1.18"
 description = "Route events to Claude Code, Codex and agy sessions and wake them, on Linux, macOS and Windows"
 owned_packages = ["agent_wake"]
 supported_os = ["linux", "macos", "windows"]
