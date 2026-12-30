@@ -710,6 +710,19 @@ def test_given_an_address_when_parsed_then_only_name_at_host_is_one():
             Address.parse(text)
 
 
+def test_given_a_text_of_many_messages_when_seen_then_one_write_marks_them_all(host):
+    host.session("ann")
+    host.round()
+    messages, writes = host.send(*["ann"] * 50), []
+    mark = host.store.delivered
+    host.store.delivered = lambda *ids: (writes.append(ids), mark(*ids))
+
+    host.round()
+
+    assert [len(ids) for ids in writes] == [50]
+    assert host.delivered() == messages
+
+
 @pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="needs Unix sockets")
 def test_given_a_hundred_waiting_messages_when_delivered_then_at_most_three_texts(
     host, tmp_path, short_socket_dir

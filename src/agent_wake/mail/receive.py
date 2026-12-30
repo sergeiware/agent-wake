@@ -64,6 +64,8 @@ class Receiver:
         self.refusals = {}
         #: Messages that something inside their session turned away.
         self.blocked = set()
+        #: Seen in the conversation, still to be marked, all of a session at once.
+        self.seen = []
         self.broken = {}
         self.exits = {}
 
@@ -101,7 +103,7 @@ class Receiver:
             wait
             for name, messages in mail.items()
             if name in up
-            for wait in self._serve(up[name], messages)
+            for wait in self._serve_and_mark(up[name], messages)
         ]
         return max(0, min(due)) if due else None
 
@@ -131,6 +133,13 @@ class Receiver:
         """Held back, not handed over: the next round must judge them afresh."""
         for message in held:
             self.looked.pop((message.id, process), None)
+
+    def _serve_and_mark(self, session: Session, messages: list[Message]) -> list[float]:
+        self.seen = []
+        due = self._serve(session, messages)
+        if self.seen:
+            self.store.delivered(*self.seen)
+        return due
 
     def _serve(self, session: Session, messages: list[Message]) -> list[float]:
         door = self.doors.get(session.client)
@@ -261,7 +270,7 @@ class Receiver:
             log(f"cannot read the conversation of {session.name}: {exc!r}")
             look = Look(State.QUEUED)  # Unknown, so never a reason to send again.
         if look.state is State.SEEN:
-            self.store.delivered(message.id)
+            self.seen.append(message.id)
         elif look.blocked:
             log(f"{message.id} for {session.name}: {look.blocked}")
             if alone:

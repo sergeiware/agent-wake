@@ -321,16 +321,15 @@ class PostgresStore:
                 self._rung = True
         return self._rung
 
-    def _mark(self, change, id, *values):
+    def _mark(self, change, *ids, values=()):
         with _database(), self.connection.transaction():
             changed = self.connection.execute(
                 f"UPDATE mail.messages SET {change}"
-                f" WHERE id = %s AND to_host = %s AND {WAITING}",
-                (*values, id, self.host),
+                f" WHERE id = ANY(%s) AND to_host = %s AND {WAITING}",
+                (*values, list(ids), self.host),
             ).rowcount
             if changed:
                 self.heartbeat()
-        return changed == 1
 
     def attempt(self, *ids) -> set:
         """Count an attempt before the client is touched; the ids that still wait.
@@ -350,13 +349,13 @@ class PostgresStore:
 
     def refused(self, id, error: str):
         storable = error.replace("\0", "").encode("utf-8", "replace").decode()
-        self._mark("last_error = %s, queued_at = NULL", id, storable[:500])
+        self._mark("last_error = %s, queued_at = NULL", id, values=(storable[:500],))
 
     def queued(self, id, busy: bool):
-        self._mark("queued_at = CASE WHEN %s THEN now() END", id, busy)
+        self._mark("queued_at = CASE WHEN %s THEN now() END", id, values=(busy,))
 
-    def delivered(self, id):
-        self._mark("delivered_at = now(), last_error = NULL", id)
+    def delivered(self, *ids):
+        self._mark("delivered_at = now(), last_error = NULL", *ids)
 
     def finish(self, id, result: str | None, *, delivered: bool):
         """Finish a message. A session that reports on it has seen it: ``delivered``."""
