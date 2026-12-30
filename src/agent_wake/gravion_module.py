@@ -1,4 +1,4 @@
-"""Plasmon v1.1 module entrypoint and typed API adapter for agent-wake."""
+"""Gravion v1.1 module entrypoint and typed API adapter for agent-wake."""
 
 from __future__ import annotations
 
@@ -24,7 +24,10 @@ class _AgentWakeModuleAPI:
 
 
 def get_manifest() -> Path:
-    return Path(__file__).resolve().parents[2] / "plasmon.module.toml"
+    packaged = Path(__file__).resolve().parent / "gravion.module.toml"
+    if packaged.is_file():
+        return packaged
+    return Path(__file__).resolve().parents[2] / "gravion.module.toml"
 
 
 def get_api() -> AgentWakeAPI:

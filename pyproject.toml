@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agent-wake"
-version = "0.1.16"
+version = "0.1.17"
 description = "Route events to Claude Code, Codex and agy sessions and wake them, on Linux, macOS and Windows"
 readme = "README.md"
 license = "Apache-2.0"
@@ -39,14 +39,17 @@ pickup = "agent_wake.pickup:PickupChannelProvider"
 [project.entry-points."agent_wake.health_readers"]
 file = "agent_wake.fallback:FileEventPathReader"
 
-[project.entry-points."plasmon.modules"]
-agent-wake = "agent_wake.plasmon_module:get_manifest"
+[project.entry-points."gravion.modules"]
+agent-wake = "agent_wake.gravion_module:get_manifest"
 
 [dependency-groups]
 dev = ["agent-wake[mail]", "pytest>=8", "ruff>=0.8"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_wake"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"gravion.module.toml" = "agent_wake/gravion.module.toml"
 
 [tool.ruff]
 target-version = "py311"

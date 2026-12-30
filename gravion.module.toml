@@ -1,6 +1,6 @@
 schema_version = "1.1"
 name = "agent-wake"
-version = "0.1.10"
+version = "0.1.17"
 description = "Route events to Claude Code, Codex and agy sessions and wake them, on Linux, macOS and Windows"
 owned_packages = ["agent_wake"]
 supported_os = ["linux", "macos", "windows"]
@@ -14,8 +14,8 @@ command = ["agent-wake", "--version"]
 timeout_seconds = 10
 
 [events]
-emits = ["plasmon.agent_wake.session.woken", "plasmon.agent_wake.event.written"]
-consumes = ["plasmon.inbox.message.arrived", "plasmon.beads.task.assigned"]
+emits = ["gravion.agent_wake.session.woken", "gravion.agent_wake.event.written"]
+consumes = ["gravion.inbox.message.arrived", "gravion.beads.task.assigned"]
 
 [interfaces.cli]
 command = "agent-wake"
@@ -36,7 +36,7 @@ tools = []
 [interfaces.api]
 kind = "python-protocol"
 api_version = "1.0.0"
-entrypoint = "agent_wake.plasmon_module:get_api"
+entrypoint = "agent_wake.gravion_module:get_api"
 
 [interfaces.schemas]
 schema_dialect = "https://json-schema.org/draft/2020-12/schema"
