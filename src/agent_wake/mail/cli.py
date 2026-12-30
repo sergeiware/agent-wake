@@ -11,6 +11,8 @@ from uuid import UUID, uuid4
 
 from .. import mail
 from .doors import open_doors
+from .exchange import configure
+from .exchange import serve as serve_exchange
 from .receive import serve
 from .sessions import Records
 from .store import (
@@ -53,6 +55,11 @@ def add_parsers(commands):
     )
     send.add_argument("--work", action="store_true", help="ask for a report when done")
     send.add_argument(
+        "--urgent",
+        action="store_true",
+        help="for the other group: do not wait for the next sweep",
+    )
+    send.add_argument(
         "--reply-to", type=UUID, metavar="ID", help="the message that this answers"
     )
     send.add_argument(
@@ -94,6 +101,7 @@ def add_parsers(commands):
     retire.set_defaults(run=_session_retire)
     retire.add_argument("name", help="the session's name on this host")
     add("receive", _receive, "hand this host's messages to its sessions, until stopped")
+    add("exchange", _exchange, "carry mail to and from the other group, until stopped")
 
 
 def _print_json(value):
@@ -127,6 +135,7 @@ def _send(args):
             reply_to=args.reply_to,
             origin=args.origin,
             id=message_id,
+            urgent=args.urgent,
         )
     except Unavailable as exc:
         fate = "it may be stored" if exc.unsure else "not sent"
@@ -237,6 +246,11 @@ def _receive(_args):
         Records(),
         doors,
     )
+
+
+def _exchange(_args):
+    settings = mail.settings()
+    serve_exchange(configure(settings), settings["database"])
 
 
 def run(args):
