@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -92,8 +93,9 @@ class Cluster:
         return PostgresStore.connect(self.dsn(HOSTS[host]))
 
 
-@pytest.fixture(scope="session")
-def cluster():
+@contextmanager
+def running_cluster():
+    """A temporary server with the schema and one login per host."""
     binaries = server_binaries()
     if binaries is None or os.name == "nt":
         pytest.skip("no PostgreSQL server binaries on this machine")
@@ -113,6 +115,12 @@ def cluster():
             yield server
         finally:
             server.stop()
+
+
+@pytest.fixture(scope="session")
+def cluster():
+    with running_cluster() as server:
+        yield server
 
 
 @pytest.fixture
