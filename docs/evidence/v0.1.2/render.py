@@ -1,6 +1,7 @@
 """Render tmux capture-pane -e transcripts to PNG: render.py <out.png> <in.txt>."""
 
 import re
+import subprocess
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
@@ -26,8 +27,19 @@ target, source = sys.argv[1], sys.argv[2]
 lines = open(source, encoding="utf-8").read().rstrip("\n").split("\n")
 while lines and not SGR.sub("", lines[-1]).strip():
     lines.pop()
-regular = ImageFont.truetype(FONT, SIZE)
-bold = ImageFont.truetype(BOLD, SIZE)
+
+
+def load(path, style):
+    """The named font, else the system's monospace one where DejaVu is not installed."""
+    try:
+        return ImageFont.truetype(path, SIZE)
+    except OSError:
+        query = ["fc-match", "-f", "%{file}", f"monospace:style={style}"]
+        return ImageFont.truetype(subprocess.check_output(query, text=True), SIZE)
+
+
+regular = load(FONT, "Regular")
+bold = load(BOLD, "Bold")
 cell_w = regular.getbbox("M")[2]
 cell_h = SIZE + 6
 cols = max(len(SGR.sub("", line)) for line in lines)
