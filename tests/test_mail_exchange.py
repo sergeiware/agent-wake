@@ -29,11 +29,11 @@ pytest.importorskip("psycopg")
 MARKER = "RESTRICTED"
 CHECK = f"""
 import json, sys
-request = json.load(sys.stdin)
-if {MARKER!r} in json.dumps(request["item"]):
-    print(json.dumps({{"allowed": False, "reason": "marked as not to leave"}}))
-else:
-    print(json.dumps({{"allowed": True}}))
+refused = {{"allowed": False, "reason": "marked as not to leave", "final": True}}
+print(json.dumps([
+    refused if {MARKER!r} in json.dumps(one["item"]) else {{"allowed": True}}
+    for one in json.load(sys.stdin)
+]))
 """
 START = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -325,24 +325,21 @@ def test_given_a_restricted_item_when_it_is_sent_then_it_is_refused_and_in_no_co
     assert refused.returncode == 2 and "marked as not to leave" in refused.stderr
     assert a.rows() == []
 
-    id = a.message("bob@host-c", f"the {MARKER} plan")
+    a.message("bob@host-c", f"the {MARKER} plan")
     a.sweep(monkeypatch)
     b.sweep(monkeypatch)
 
-    [(_, delivered, finished, _, last_error)] = a.rows()
-    assert delivered is None and finished is None
-    assert last_error == "not sent: marked as not to leave"
+    [(_, delivered, finished, result, last_error)] = a.rows()
+    assert delivered is None and finished
+    assert result == last_error == "not sent: marked as not to leave"
     assert b.rows() == []
     for repository in (remote, a.clone, b.clone):
         assert MARKER.encode() not in every_object(repository)
-
-    a.server.admin("UPDATE mail.hosts SET late_after = '0 seconds'")
-    with a.open(monkeypatch):
-        health = agent_wake(a.environment, "health")
-    assert health.returncode == 1 and "host-c  LATE" in health.stdout
-    closed = agent_wake(a.environment, "close", str(id), "--reason", "kept here")
-    assert closed.returncode == 0, closed.stderr
-    assert a.rows()[0][3] == "kept here"
+    sent = agent_wake(a.environment, "sent")
+    assert "closed, not delivered (not sent: marked as not to leave)" in sent.stdout
+    finished_first = finished
+    a.sweep(monkeypatch)
+    assert a.rows()[0][2] == finished_first
 
 
 def test_given_a_restricted_result_when_it_is_acked_then_only_the_delivery_crosses(
@@ -368,18 +365,42 @@ def test_given_a_restricted_result_when_it_is_acked_then_only_the_delivery_cross
     [
         None,
         "raise SystemExit(3)",
+        "raise RuntimeError('bug')",
+        "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
+        "print('[{\"allowed\": true}]'); raise SystemExit(1)",
+        "",
         "print('yes')",
-        'print(\'{"allowed": "yes"}\')',
-        "import time; time.sleep(5); print('{\"allowed\": true}')",
+        "print('[]')",
+        "print('{\"allowed\": true}')",
+        "print('[{}]')",
+        "print('[null]')",
+        'print(\'[{"allowed": "yes"}]\')',
+        "print('[{\"allowed\": 1}]')",
+        "import time; time.sleep(5); print('[{\"allowed\": true}]')",
     ],
-    ids=["missing", "failing", "unreadable", "wrong type", "slow"],
+    ids=[
+        "missing",
+        "failing",
+        "uncaught",
+        "killed",
+        "yes and exit 1",
+        "empty",
+        "not JSON",
+        "too few",
+        "no list",
+        "no allowed",
+        "null",
+        "a word",
+        "a number",
+        "slow",
+    ],
 )
 def test_given_a_check_without_a_clear_yes_when_mail_waits_then_nothing_is_sent(
     met, monkeypatch, remote, script
 ):
     a, _ = met
     command = ["no-such-command"]
-    if script:
+    if script is not None:
         a.check.write_text(script)
         command = [sys.executable, str(a.check)]
     a.configure(check=command, check_timeout_s=1)
@@ -389,9 +410,72 @@ def test_given_a_check_without_a_clear_yes_when_mail_waits_then_nothing_is_sent(
     a.sweep(monkeypatch)
 
     assert sent.returncode == 2 and "content check" in sent.stderr
-    assert "content check" in a.rows()[0][4]
+    [(_, delivered, finished, _, last_error)] = a.rows()
+    assert delivered is None and finished is None and "content check" in last_error
     assert not [p for p in paths(remote, "group-a") if p.startswith("messages/")]
     assert b"private text" not in every_object(remote)
+
+
+def test_given_a_check_that_was_broken_when_it_works_again_then_the_mail_goes(
+    met, monkeypatch, remote
+):
+    a, b = met
+    id = a.message("bob@host-c")
+    a.check.write_text("raise SystemExit(3)")
+    a.sweep(monkeypatch)
+    a.server.admin("UPDATE mail.hosts SET late_after = '0 seconds'")
+    with a.open(monkeypatch):
+        health = agent_wake(a.environment, "health")
+    assert health.returncode == 1 and "host-c  LATE" in health.stdout
+
+    a.check.write_text(CHECK)
+    a.sweep(monkeypatch)
+    b.sweep(monkeypatch)
+
+    assert [row[0] for row in b.rows()] == [str(id)]
+
+
+def test_given_a_message_the_check_cannot_judge_when_closed_then_it_ends(
+    met, monkeypatch
+):
+    a, _ = met
+    id = a.message("bob@host-c")
+    a.check.write_text("raise SystemExit(3)")
+    a.sweep(monkeypatch)
+
+    closed = agent_wake(a.environment, "close", str(id), "--reason", "kept here")
+
+    assert closed.returncode == 0, closed.stderr
+    assert a.rows()[0][3] == "kept here"
+
+
+def test_given_a_broken_check_when_a_refusal_on_arrival_is_owed_then_it_is_told_later(
+    met, monkeypatch
+):
+    a, b = met
+    a.message("bob@host-c")
+    a.sweep(monkeypatch)
+    b.server.admin("UPDATE mail.sessions SET state = 'retired' WHERE name = 'bob'")
+    b.check.write_text("raise SystemExit(3)")
+    b.sweep(monkeypatch)
+    b.check.write_text(CHECK)
+
+    b.sweep(monkeypatch)
+    a.sweep(monkeypatch)
+
+    assert a.rows()[0][3].startswith("refused on arrival")
+
+
+def test_given_several_messages_when_swept_then_the_check_starts_once(met, monkeypatch):
+    a, _ = met
+    starts = a.folder / "starts"
+    a.check.write_text(f"open({str(starts)!r}, 'a').write('x')\n" + CHECK)
+    for _ in range(3):
+        a.message("bob@host-c")
+
+    a.sweep(monkeypatch)
+
+    assert starts.read_text() == "x"
 
 
 @pytest.mark.parametrize(
@@ -409,7 +493,9 @@ def test_given_something_unlisted_when_it_is_about_to_cross_then_it_is_refused(
     a.use(monkeypatch)
     config = exchange_module.configure(mail.settings())
 
-    assert reason in config.refusal(kind, item, "ann@host-a", ["bob@host-c"])
+    [refusal] = config.judge([(kind, item, "ann@host-a", ["bob@host-c"])])
+
+    assert reason in refusal.reason and not refusal.final
 
 
 def test_given_an_exchanger_when_a_second_starts_then_it_waits_for_the_first(sides):
@@ -552,6 +638,70 @@ def test_given_an_unknown_addressee_when_it_arrives_then_the_sender_is_told(
 
     [(_, delivered, finished, result, _)] = a.rows()
     assert delivered is None and finished and "no such session" in result
+
+
+def test_given_more_blocked_acks_than_the_limit_when_swept_then_a_later_ack_still_goes(
+    met, monkeypatch
+):
+    a, b = met
+    monkeypatch.setattr(exchange_module, "ACKS_PER_SWEEP", 2)
+    ids = [a.message("bob@host-c") for _ in range(4)]
+    a.sweep(monkeypatch)
+    b.sweep(monkeypatch)
+    asked = b.folder / "asked"
+    blocked = [str(id) for id in ids[:3]]
+    b.check.write_text(f"""
+import json, sys
+requests = json.load(sys.stdin)
+open({str(asked)!r}, "a").write("".join(r["item"]["id"] + "\\n" for r in requests))
+never = {{"allowed": False, "reason": "no", "final": True}}
+print(json.dumps([
+    never if r["item"]["id"] in {blocked!r} else {{"allowed": True}} for r in requests
+]))
+""")
+    with b.server.store("host-c") as store:
+        store.delivered(*ids)
+
+    with b.open(monkeypatch) as exchange:
+        exchange.sweep()
+        first = asked.read_text().split()
+        exchange.sweep()
+    a.sweep(monkeypatch)
+
+    assert [bool(row[1]) for row in a.rows()] == [False, False, False, True]
+    assert asked.read_text().split() == first
+
+
+@pytest.mark.parametrize(
+    ("age", "seen"),
+    [
+        (timedelta(hours=3), False),
+        (-timedelta(hours=1), False),
+        (timedelta(minutes=30), True),
+    ],
+    ids=["old", "ahead", "recent"],
+)
+def test_given_a_sign_of_life_when_its_time_is_taken_in_then_only_a_recent_one_counts(
+    sides, monkeypatch, age, seen
+):
+    a, b = sides
+    b.sweep(monkeypatch, lambda: datetime.now(UTC) - age)
+    a.server.admin("UPDATE mail.hosts SET last_seen = NULL")
+
+    a.sweep(monkeypatch)
+
+    query = "SELECT last_seen FROM mail.hosts WHERE host = 'host-c'"
+    assert (a.server.admin(query)[0][0] is not None) is seen
+
+
+def test_given_the_lock_is_held_when_a_statement_runs_then_its_limit_is_back(
+    sides, monkeypatch
+):
+    a, _ = sides
+    with a.open(monkeypatch) as exchange:
+        shown = exchange.own.connection.execute("SHOW statement_timeout").fetchone()
+
+    assert shown == ("10s",)
 
 
 def test_given_an_urgent_message_when_the_next_sweep_is_far_off_then_it_goes_at_once(

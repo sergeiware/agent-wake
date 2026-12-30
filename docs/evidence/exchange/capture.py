@@ -83,6 +83,14 @@ def main(folder, one, two):
             )[0][0],
             30,
         )
+        # Stored without ``send``'s check, so the exchanger is the one to refuse it.
+        refused = a.message("bob@host-c", f"the {MARKER} list")
+        eventually(
+            lambda: one.admin(
+                "SELECT finished_at FROM mail.messages WHERE id = %s", refused
+            )[0][0],
+            30,
+        )
         show(a, "sent")
         show(a, "health")
     LINES.extend(["group-a exchanger log:", *first.log.read_text().splitlines()])

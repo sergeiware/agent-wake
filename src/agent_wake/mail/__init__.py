@@ -109,10 +109,15 @@ def send(
     far = [row for row in rows if exchange and row.to_host in exchange.far_hosts]
 
     def store_them(store):
-        for row in far:
-            item = message_item(row, store.host, datetime.now(UTC))
-            if reason := exchange.refusal("message", item, item["from"], [item["to"]]):
-                raise Refused(f"not sent to {item['to']}: {reason}")
+        if far:
+            now = datetime.now(UTC)
+            items = [message_item(row, store.host, now) for row in far]
+            verdicts = exchange.judge(
+                [("message", one, one["from"], [one["to"]]) for one in items]
+            )
+            for item, refusal in zip(items, verdicts, strict=True):
+                if refusal:
+                    raise Refused(f"not sent to {item['to']}: {refusal.reason}")
         stored = store.send(rows)
         if far and urgent:
             store.ring_exchange()

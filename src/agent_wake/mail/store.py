@@ -153,6 +153,9 @@ class PostgresStore:
         self.connection, self.host = connection, host
         self._rung = False
         self._published = None
+        #: False for a connection that acts for another host: what it does is no sign
+        #: that the host is alive, so only ``seen`` records that.
+        self.own_activity = True
         connection.add_notify_handler(self._ring)
 
     @classmethod
@@ -289,6 +292,10 @@ class PostgresStore:
         self._rung = True
 
     def heartbeat(self):
+        if self.own_activity:
+            self.seen()
+
+    def seen(self):
         with _database():
             self.connection.execute("SELECT mail.receiver_seen()")
 
@@ -389,6 +396,8 @@ class PostgresStore:
                 "SELECT pg_advisory_lock(hashtextextended(%s, 0))",
                 (f"agent-wake-exchange {far_group}",),
             )
+            # Lifted for the wait only.
+            self.connection.execute("RESET statement_timeout")
             self.connection.execute(f"LISTEN {EXCHANGE_BELL}")
 
     def ring_exchange(self):

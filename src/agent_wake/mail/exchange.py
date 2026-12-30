@@ -43,6 +43,9 @@ RESULT_CHARS = 8000
 WITHHELD = "the result was withheld by the content check"
 #: Never started: the other group does not say when its sessions began.
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+#: A sign of life counts as one only when its time is this close to now.
+ALIVE_AGE = timedelta(hours=2)
+ALIVE_AHEAD = timedelta(minutes=5)
 MESSAGE_PATH = re.compile(r"messages/\d{4}-\d\d-\d\d/([0-9a-f-]{36})\.json\Z")
 ACK_PATH = re.compile(r"acks/\d{4}-\d\d-\d\d/[0-9TZ.]{1,40}\.json\Z")
 DAY_PATH = re.compile(r"(?:messages|acks)/(\d{4}-\d\d-\d\d)/")
@@ -167,14 +170,22 @@ class Config:
     look_s: float
     urgent_gap_s: float
 
-    def refusal(self, kind, item, sender: str, to: list) -> str | None:
-        """Why this item may not cross, by the allowed list or the content check."""
-        try:
-            allowed(kind, item)
-        except Refused as exc:
-            return str(exc)
-        request = {"kind": kind, "from": sender, "to": to, "item": item}
-        return content_check.refusal(self.check, request, self.check_timeout_s)
+    def judge(self, entries: list) -> list:
+        """For each ``(kind, item, sender, to)``: None, or why it may not cross.
+
+        The allowed list first; what passes it goes to the content check in one batch.
+        """
+        verdicts, asked = [], []
+        for kind, item, sender, to in entries:
+            try:
+                allowed(kind, item)
+            except Refused as exc:
+                verdicts.append(content_check.Refusal(str(exc)))
+            else:
+                asked.append({"kind": kind, "from": sender, "to": to, "item": item})
+                verdicts.append(None)
+        answers = iter(content_check.judge(self.check, asked, self.check_timeout_s))
+        return [verdict or next(answers) for verdict in verdicts]
 
 
 def configure(settings: dict) -> Config | None:
@@ -233,6 +244,8 @@ class Exchange:
     def __init__(self, config: Config, own, far: dict, *, now=None):
         self.config, self.own, self.far = config, own, far
         self.now = now or (lambda: datetime.now(UTC))
+        #: Final answers on acks, so that one that may never go is judged once.
+        self._never = {}
         folder = state_folder() / "exchange" / f"{config.group}-{config.far_group}.git"
         self.door = GitDoor(folder, config.repository, config.group, config.far_group)
 
@@ -253,6 +266,7 @@ class Exchange:
             for host, login in sorted(config.logins.items()):
                 # A far host counts as received for while its exchanger is connected.
                 far[host] = PostgresStore.connect(login, program=RECEIVER)
+                far[host].own_activity = False
                 if far[host].host != host:
                     raise Refused(f"the login for {host} belongs to {far[host].host}")
             exchange = cls(config, own, far, now=now)
@@ -283,7 +297,7 @@ class Exchange:
         refused = self._take_in(far_tip)
         writes = {}
         messages = self._outgoing_messages(ours, writes)
-        acks = self._outgoing_acks(acks_sent, refused, writes)
+        acks, held_back = self._outgoing_acks(acks_sent, refused, writes)
         self._outgoing_state(own_tip, state, writes)
         oldest = (self.now() - timedelta(days=KEEP_DAYS)).date().isoformat()
         old = [
@@ -296,7 +310,7 @@ class Exchange:
                 own_tip, writes, old, f"exchange: {messages} messages, {acks} acks"
             )
         # Only now: an ack for mail refused on arrival exists nowhere but in this sweep.
-        if far_tip:
+        if far_tip and not held_back:
             self.door.mark_processed(far_tip)
 
     def _already_sent(self, ours):
@@ -442,34 +456,47 @@ class Exchange:
             if "sessions" in document:
                 self.far[host].publish(sessions)
         if "alive" in document:
-            allowed("alive", document["alive"])
-            for store in self.far.values():
-                store.heartbeat()
+            alive = allowed("alive", document["alive"])
+            age = self.now() - datetime.fromisoformat(alive["time"])
+            if -ALIVE_AHEAD <= age <= ALIVE_AGE:
+                for store in self.far.values():
+                    store.seen()
 
     # Sending
 
     def _outgoing_messages(self, ours, writes) -> int:
         sent = {m[1] for path in ours if (m := MESSAGE_PATH.match(path))}
+        waiting = [
+            (
+                store,
+                message,
+                message_item(message, message.from_host, message.created_at),
+            )
+            for store in self.far.values()
+            for message in store.waiting()
+            if str(message.id) not in sent and message.from_host not in self.far
+        ]
+        verdicts = self.config.judge(
+            [("message", item, item["from"], [item["to"]]) for *_, item in waiting]
+        )
         day, count = self.now().date().isoformat(), 0
-        for store in self.far.values():
-            for message in store.waiting():
-                if str(message.id) in sent or message.from_host in self.far:
-                    continue
-                item = message_item(message, message.from_host, message.created_at)
-                reason = self.config.refusal(
-                    "message", item, item["from"], [item["to"]]
-                )
-                if reason:
-                    log(f"{message.id} is not sent: {reason}")
-                    store.refused(message.id, f"not sent: {reason}")
-                    continue
+        for (store, message, item), refusal in zip(waiting, verdicts, strict=True):
+            if refusal is None:
                 writes[f"messages/{day}/{message.id}.json"] = _json(item)
                 count += 1
+                continue
+            reason = f"not sent: {refusal.reason}"
+            log(f"{message.id} is {reason}")
+            store.refused(message.id, reason)
+            if refusal.final:
+                # It can never go, so the sender's row ends here, with the reason.
+                store.finish(message.id, reason, delivered=False)
         return count
 
-    def _outgoing_acks(self, sent, refused, writes) -> int:
+    def _outgoing_acks(self, sent, refused, writes) -> tuple[int, bool]:
         since = self.now() - timedelta(days=KEEP_DAYS - 1)
-        owed = [entry for entry in refused if entry[0]["id"] not in sent]
+        owed_on_arrival = [entry for entry in refused if entry[0]["id"] not in sent]
+        owed = list(owed_on_arrival)
         for store in self.far.values():
             for row in store.reported(list(self.far), since):
                 ack = {
@@ -483,26 +510,64 @@ class Exchange:
                     continue
                 recipient = f"{row.to_name}@{row.to_host}"
                 owed.append((ack, recipient, f"{row.from_name}@{row.from_host}"))
-        passed = []
         # A refusal on arrival is owed by this sweep alone, so the limit never cuts one.
-        for ack, sender, to in owed[: max(ACKS_PER_SWEEP, len(refused))]:
-            reason = self.config.refusal("ack", ack, sender, [to])
-            if reason and ack["result"] is not None:
-                # That it arrived still has to be told; the text stays here.
-                log(f"the result of {ack['id']} is not sent: {reason}")
-                ack = {**ack, "result": WITHHELD}
-                reason = self.config.refusal(
-                    "ack", {**ack, "result": None}, sender, [to]
-                )
-            if reason:
-                log(f"the ack of {ack['id']} is not sent: {reason}")
-                continue
-            passed.append(ack)
+        # The limit counts what passes: acks that may never go do not take its places.
+        on_arrival = len(owed_on_arrival)
+        limit = max(ACKS_PER_SWEEP, on_arrival)
+        passed, held_back = [], False
+        for start in range(0, len(owed), ACKS_PER_SWEEP):
+            if len(passed) >= limit:
+                break
+            chunk = owed[start : start + ACKS_PER_SWEEP]
+            for index, (ack, refusal) in enumerate(self._cleared(chunk), start):
+                if refusal is None:
+                    passed.append(ack)
+                    continue
+                log(f"the ack of {ack['id']} is not sent: {refusal.reason}")
+                held_back |= index < on_arrival and not refusal.final
+        passed = passed[:limit]
         if passed:
             now = self.now()
             path = f"acks/{now.date().isoformat()}/{now:%Y%m%dT%H%M%S.%fZ}.json"
             writes[path] = _json({"acks": passed})
-        return len(passed)
+        return len(passed), held_back
+
+    def _cleared(self, owed) -> list:
+        """For each ``(ack, sender, to)``: the ack as it may go, and None or why not."""
+        verdicts = self._judge_acks(owed)
+        # That it arrived still has to be told; a text that may never leave stays here.
+        stripped = [
+            index
+            for index, (entry, refusal) in enumerate(zip(owed, verdicts, strict=True))
+            if refusal and refusal.final and entry[0]["result"] is not None
+        ]
+        bare = self._judge_acks(
+            [({**owed[i][0], "result": None}, *owed[i][1:]) for i in stripped]
+        )
+        acks = [ack for ack, *_ in owed]
+        for index, refusal in zip(stripped, bare, strict=True):
+            log(
+                f"the result of {acks[index]['id']} is not sent: {verdicts[index].reason}"
+            )
+            acks[index] = {**acks[index], "result": WITHHELD}
+            verdicts[index] = refusal
+        return list(zip(acks, verdicts, strict=True))
+
+    def _judge_acks(self, owed) -> list:
+        entries = [("ack", ack, sender, [to]) for ack, sender, to in owed]
+        keys = [json.dumps(entry, sort_keys=True) for entry in entries]
+        asked = [
+            (k, e) for k, e in zip(keys, entries, strict=True) if k not in self._never
+        ]
+        answers = dict(
+            zip(
+                (k for k, _ in asked),
+                self.config.judge([e for _, e in asked]),
+                strict=True,
+            )
+        )
+        self._never.update({k: a for k, a in answers.items() if a and a.final})
+        return [answers[k] if k in answers else self._never[k] for k in keys]
 
     def _outgoing_state(self, own_tip, state, writes):
         """The session list and the sign of life, each at most once an hour."""
@@ -520,31 +585,39 @@ class Exchange:
         changed = {}
         if due("sessions"):
             listed = self._sessions_to_tell()
-            if listed != state.get("sessions", {}).get("list"):
+            if listed not in (None, state.get("sessions", {}).get("list")):
                 changed["sessions"] = {"time": self.now().isoformat(), "list": listed}
         if due("alive"):
             alive = {"time": self.now().isoformat(), "version": __version__}
             sender = f"exchange@{self.own.host}"
             to = [f"exchange@{host}" for host in self.far]
-            if reason := self.config.refusal("alive", alive, sender, to):
-                log(f"the sign of life is not sent: {reason}")
+            [refusal] = self.config.judge([("alive", alive, sender, to)])
+            if refusal:
+                log(f"the sign of life is not sent: {refusal.reason}")
             else:
                 changed["alive"] = alive
         if changed:
             writes[STATE_PATH] = _json({**state, **changed})
 
-    def _sessions_to_tell(self) -> list[dict]:
+    def _sessions_to_tell(self) -> list[dict] | None:
+        """The list to write, or None when the check could not judge every session."""
         to = [f"exchange@{host}" for host in self.far]
+        entries = [
+            {key: row[key] for key in ("host", "name", "client", "state")}
+            for row in self.own.sessions()
+            if row["host"] not in self.far and row["state"] != "retired"
+        ]
+        verdicts = self.config.judge(
+            [("sessions", e, f"{e['name']}@{e['host']}", to) for e in entries]
+        )
         listed = []
-        for row in self.own.sessions():
-            if row["host"] in self.far or row["state"] == "retired":
-                continue
-            entry = {key: row[key] for key in ("host", "name", "client", "state")}
-            sender = f"{entry['name']}@{entry['host']}"
-            if reason := self.config.refusal("sessions", entry, sender, to):
-                log(f"session {sender} is not told: {reason}")
-            else:
+        for entry, refusal in zip(entries, verdicts, strict=True):
+            if refusal is None:
                 listed.append(entry)
+                continue
+            log(f"session {entry['name']} is not told: {refusal.reason}")
+            if not refusal.final:
+                return None
         return listed
 
     # The schedule

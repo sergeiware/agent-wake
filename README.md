@@ -355,18 +355,23 @@ Above 150 of its own commits in 24 hours, an exchanger stops writing `sessions` 
 and says so in its log. It removes its own day folders after 30 days in an ordinary commit;
 the history of the repository keeps them.
 
-**The content check.** Before an item is written, and before `send` stores a message for a far
-host, your `check` command reads one JSON object on standard input:
+**The content check.** Before items are written, and before `send` stores a message for a far
+host, your `check` command reads a JSON list on standard input, one entry for each item:
 
 ```json
-{"kind": "message", "from": "ann@host-a", "to": ["bob@host-c"], "item": {"subject": "..."}}
+[{"kind": "message", "from": "ann@host-a", "to": ["bob@host-c"], "item": {"subject": "..."}}]
 ```
 
-It prints `{"allowed": true}` or `{"allowed": false, "reason": "..."}` and exits 0. A missing,
-failing, slow or unreadable check means nothing is sent. A refused message keeps the reason,
-which `agent-wake sent` shows, and counts as waiting until `agent-wake close` ends it on the
-exchanger's host. A refused `result` is replaced by a fixed note, so that the delivery is
-still reported.
+It prints a list of the same length and exits 0. Each answer is `{"allowed": true}`, or
+`{"allowed": false, "reason": "...", "final": true}`. Only `"allowed": true` lets an item go: a
+missing, failing, slow or unreadable check, or an empty answer, means nothing is sent.
+
+`send` reports a refusal at once with its reason, and stores nothing. A message refused at the
+exchanger with `final` is closed there: `agent-wake sent` shows `closed, not delivered` with
+the reason, and it is not tried again. Without `final` the message keeps waiting with the
+reason, is judged again at each sweep, and counts as late until the check allows it or
+`agent-wake close` ends it on the exchanger's host. A `result` refused with `final` is
+replaced by a fixed note, so that the delivery is still reported.
 
 In `agent-wake/mail.toml` every host of a group that sends to the far one has:
 
@@ -375,7 +380,7 @@ In `agent-wake/mail.toml` every host of a group that sends to the far one has:
 far_group = "beta"                # without it the exchange is off
 far_hosts = ["host-c"]
 check = ["my-content-check"]
-# check_timeout_s = 10
+# check_timeout_s = 60
 ```
 
 The host that runs `agent-wake exchange` also has:
@@ -398,6 +403,10 @@ set `late_after = '45 minutes'`. While the exchanger is connected, the far host 
 having a receiver. `health` shows it late when the exchanger is not running, or mail for a
 running session there has waited longer than that. A far group that has stopped is noticed
 only once mail for it waits.
+
+A sign of life counts only when its time is within two hours, so an old one does not make a
+stopped group look alive. At most 100 acks that pass go in one commit, and an ack that may
+never go is judged once for as long as the exchanger runs.
 
 A second exchanger of a group waits for the first to end. Everything read from the other
 branch is treated as untrusted data: a file that is not as described is reported and skipped.

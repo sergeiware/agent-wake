@@ -11,7 +11,7 @@ host-c  ok  receiver connected
 [exit 1]
 
 [1mgroup-a$ agent-wake send --to bob@host-c --subject question --urgent[0m
-eb5a3b01-4061-4069-8161-90dfe99287f5 bob@host-c
+dca6ceab-2760-4f99-9f51-b06d0e423901 bob@host-c
 [exit 0]
 
 [1mgroup-a$ agent-wake send --to bob@host-c --subject plan[0m
@@ -19,14 +19,15 @@ agent-wake: refused: not sent to bob@host-c: marked as not to leave
 [exit 2]
 
 [1mgroup-b$ agent-wake inbox --name bob[0m
-eb5a3b01-4061-4069-8161-90dfe99287f5 from ann@host-a  waiting  question
+dca6ceab-2760-4f99-9f51-b06d0e423901 from ann@host-a  waiting  question
 [exit 0]
 
-[1mgroup-b$ agent-wake done eb5a3b01-4061-4069-8161-90dfe99287f5 --result answered[0m
+[1mgroup-b$ agent-wake done dca6ceab-2760-4f99-9f51-b06d0e423901 --result answered[0m
 [exit 0]
 
 [1mgroup-a$ agent-wake sent[0m
-eb5a3b01-4061-4069-8161-90dfe99287f5 to bob@host-c  finished  question
+dca6ceab-2760-4f99-9f51-b06d0e423901 to bob@host-c  finished  question
+6c6bd912-7007-4e4c-bf77-164d0dd358e7 to bob@host-c  closed, not delivered (not sent: marked as not to leave)  news
 [exit 0]
 
 [1mgroup-a$ agent-wake health[0m
@@ -37,3 +38,4 @@ host-c  ok  receiver connected
 
 group-a exchanger log:
 agent-wake: exchange: exchanging with group-b
+agent-wake: exchange: 6c6bd912-7007-4e4c-bf77-164d0dd358e7 is not sent: marked as not to leave
