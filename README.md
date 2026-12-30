@@ -11,6 +11,9 @@ Windows. Nothing samples on a timer, and a platform with no native backend raise
 Release 0.1.13 adds [mail between hosts](#mail-between-hosts) in the `mail` extra. Delivery to live
 Claude Code sessions was tested on Linux. Delivery to Codex sessions is not yet tested.
 
+The next release adds [the exchange with another group of hosts](#mail-between-two-groups-of-hosts),
+for hosts that cannot reach each other's database. It is off unless the mail config names a far group.
+
 Release 0.1.11 adds the backlog pickup provider and the `agent-wake pickup` command.
 
 Release 0.1.7 stops a closed `WakeSignal` from notifying, reading or closing a descriptor
@@ -58,6 +61,7 @@ extra `agent-wake[mail]`, which adds the PostgreSQL driver and a websocket clien
 | `agent-wake fallback status --root DIR` | Print event-path health, pause and delivery coverage without reading a channel. |
 | `agent-wake pickup check --session SLUG [--config PATH] [--json]` | Inspect ready backlog pickup eligibility and backoff cadence for an idle session. |
 | `agent-wake send`, `done`, `close`, `inbox`, `sent`, `health`, `session`, `receive` | Messages between sessions on several hosts. See [Mail](#mail-between-hosts). |
+| `agent-wake exchange` | Carry mail to and from a second group of hosts. See [Mail between two groups](#mail-between-two-groups-of-hosts). |
 
 `events write` lets a shell script raise an event without importing Python. It writes the
 record atomically (a staged file, `fsync`, then a rename into place) as
@@ -323,6 +327,81 @@ command = ["my-typist", "--session", "{name}", "--text-file", "{line_file}"]
 # timeout_s = 90
 # home = "~/.gemini/antigravity-cli"
 ```
+
+### Mail between two groups of hosts
+
+Two groups of hosts, each with its own database and no network path between them, can
+exchange mail through a private git repository. One `agent-wake exchange` runs in each group.
+A sender does nothing different: the far group's hosts and sessions are rows in its own
+database, so `send --to`, `sent` and `health` work as for any host. `send --urgent` asks the
+exchanger not to wait for its next sweep.
+
+Each group writes only its own branch, `from/<group>`, and reads only the other one. The
+exchanger sweeps every 15 minutes, commits only when there is something to write, and every
+5 minutes looks whether the other branch has moved. Urgent pushes are at least 60 seconds
+apart. A push that fails leaves the rows waiting.
+
+Only these cross, each with exactly the listed fields:
+
+| Kind | Fields | When |
+|---|---|---|
+| `message` | `id`, `from`, `to`, `subject`, `body`, `reply_to`, `work`, `created` | When there is one |
+| `ack` | `id`, `delivered`, `finished`, `result` | When it changed |
+| `sessions` | `host`, `name`, `client`, `state` | When the list changed, at most once an hour |
+| `alive` | `time`, `version` | At most once an hour |
+
+The stored message gets its creation time where it arrives, and `--origin` does not cross.
+Above 150 of its own commits in 24 hours, an exchanger stops writing `sessions` and `alive`
+and says so in its log. It removes its own day folders after 30 days in an ordinary commit;
+the history of the repository keeps them.
+
+**The content check.** Before an item is written, and before `send` stores a message for a far
+host, your `check` command reads one JSON object on standard input:
+
+```json
+{"kind": "message", "from": "ann@host-a", "to": ["bob@host-c"], "item": {"subject": "..."}}
+```
+
+It prints `{"allowed": true}` or `{"allowed": false, "reason": "..."}` and exits 0. A missing,
+failing, slow or unreadable check means nothing is sent. A refused message keeps the reason,
+which `agent-wake sent` shows, and counts as waiting until `agent-wake close` ends it on the
+exchanger's host. A refused `result` is replaced by a fixed note, so that the delivery is
+still reported.
+
+In `agent-wake/mail.toml` every host of a group that sends to the far one has:
+
+```toml
+[exchange]
+far_group = "beta"                # without it the exchange is off
+far_hosts = ["host-c"]
+check = ["my-content-check"]
+# check_timeout_s = 10
+```
+
+The host that runs `agent-wake exchange` also has:
+
+```toml
+[exchange]
+# ... the keys above; far_hosts may be left out
+group = "alpha"
+repository = "git@example.com:team/exchange.git"
+# sweep_s = 900
+# look_s = 300
+# urgent_gap_s = 60
+
+[exchange.logins]                 # one database login for each far host
+host-c = "service=agent-wake-host-c"
+```
+
+Add each far host to `mail.hosts` with a login of its own, used only by the exchanger, and
+set `late_after = '45 minutes'`. While the exchanger is connected, the far host counts as
+having a receiver. `health` shows it late when the exchanger is not running, or mail for a
+running session there has waited longer than that. A far group that has stopped is noticed
+only once mail for it waits.
+
+A second exchanger of a group waits for the first to end. Everything read from the other
+branch is treated as untrusted data: a file that is not as described is reported and skipped.
+Nothing is checked out, and git runs without a shell and with hooks off.
 
 ## The intake record contract, `agent-wake/intake/1`
 
