@@ -142,6 +142,8 @@ SERVER_LIMITS = {
 }
 #: The name by which ``mail.health()`` recognizes a connected receiver.
 RECEIVER = "agent-wake-receiver"
+#: The bell of the exchanger, which an urgent message rings.
+EXCHANGE_BELL = "agent_wake_exchange"
 
 
 class PostgresStore:
@@ -151,6 +153,9 @@ class PostgresStore:
         self.connection, self.host = connection, host
         self._rung = False
         self._published = None
+        #: False for a connection that acts for another host: what it does is no sign
+        #: that the host is alive, so only ``seen`` records that.
+        self.own_activity = True
         connection.add_notify_handler(self._ring)
 
     @classmethod
@@ -287,6 +292,10 @@ class PostgresStore:
         self._rung = True
 
     def heartbeat(self):
+        if self.own_activity:
+            self.seen()
+
+    def seen(self):
         with _database():
             self.connection.execute("SELECT mail.receiver_seen()")
 
@@ -370,6 +379,64 @@ class PostgresStore:
             ).fetchone()
         if row is None:
             raise Refused(f"no message {id} was sent to this host")
+
+    # The exchange with another group
+
+    def claim_exchange(self, far_group: str):
+        """Become the one exchanger for ``far_group``, waiting while there is another.
+
+        Also listens for the urgent bell. The server drops the lock with the connection.
+        """
+        with _database():
+            for name, value in {**SERVER_LIMITS, "statement_timeout": "0"}.items():
+                self.connection.execute(
+                    "SELECT set_config(%s, %s, false)", (name, value)
+                )
+            self.connection.execute(
+                "SELECT pg_advisory_lock(hashtextextended(%s, 0))",
+                (f"agent-wake-exchange {far_group}",),
+            )
+            # Lifted for the wait only.
+            self.connection.execute("RESET statement_timeout")
+            self.connection.execute(f"LISTEN {EXCHANGE_BELL}")
+
+    def ring_exchange(self):
+        with _database():
+            self.connection.execute("SELECT pg_notify(%s, '')", (EXCHANGE_BELL,))
+
+    def rang(self) -> bool:
+        """Whether a bell came since the last call."""
+        rung, self._rung = self._heard(), False
+        return rung
+
+    def ping(self):
+        with _database():
+            self.connection.execute("SELECT 1")
+
+    def reported(self, far_hosts: list, since: datetime) -> list[Message]:
+        """Mail from this host, to a host outside ``far_hosts``, that moved since ``since``."""
+        with _database():
+            return self._rows(
+                Message,
+                f"SELECT {COLUMNS} FROM mail.messages WHERE from_host = %s"
+                " AND to_host <> ALL(%s)"
+                " AND (delivered_at > %s OR finished_at > %s) ORDER BY seq",
+                (self.host, far_hosts, since, since),
+            )
+
+    def acknowledge(self, id, delivered_at, finished_at, result) -> bool:
+        """Record what the other group reports on a message for this host."""
+        with _database():
+            return bool(
+                self.connection.execute(
+                    """UPDATE mail.messages SET
+                           delivered_at = coalesce(delivered_at, %s::timestamptz),
+                           finished_at = coalesce(finished_at, %s::timestamptz),
+                           result = coalesce(result, %s::text), last_error = NULL
+                       WHERE id = %s AND to_host = %s""",
+                    (delivered_at, finished_at, result, id, self.host),
+                ).rowcount
+            )
 
     # Reading
 

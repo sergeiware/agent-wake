@@ -11,11 +11,13 @@ import os
 import time
 import tomllib
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4, uuid5
 
 from ..config import overlay_path
 from ..waiting import wait_readable
+from .exchange import configure, message_item
 from .store import (
     Address,
     HostHealth,
@@ -30,7 +32,7 @@ from .store import (
 PATIENCE_S = 30
 #: Address, certificate and time limits are in this libpq service, outside the code.
 DATABASE = "service=agent-wake"
-KEYS = {"database", "doors", "agy", "codex", "claude"}
+KEYS = {"database", "doors", "agy", "codex", "claude", "exchange"}
 
 
 def settings(environ=None) -> dict:
@@ -79,8 +81,13 @@ def send(
     reply_to: UUID | None = None,
     origin: str | None = None,
     id: UUID | None = None,
+    urgent: bool = False,
 ) -> list[Stored]:
-    """Store one message per address, all or none. Repeating a send with its id is safe."""
+    """Store one message per address, all or none. Repeating a send with its id is safe.
+
+    A message for a host of the other group first passes the content check, and
+    ``urgent`` asks the exchanger not to wait for its next sweep.
+    """
     base = id or uuid4()
     # Several rows cannot share one id, so each address gets its own, the same every time.
     ids = [base if len(to) == 1 else uuid5(base, str(address)) for address in to]
@@ -98,7 +105,25 @@ def send(
         )
         for row_id, address in zip(ids, to, strict=True)
     ]
-    return ask(lambda store: store.send(rows), patience=PATIENCE_S)
+    exchange = configure(settings())
+    far = [row for row in rows if exchange and row.to_host in exchange.far_hosts]
+
+    def store_them(store):
+        if far:
+            now = datetime.now(UTC)
+            items = [message_item(row, store.host, now) for row in far]
+            verdicts = exchange.judge(
+                [("message", one, one["from"], [one["to"]]) for one in items]
+            )
+            for item, refusal in zip(items, verdicts, strict=True):
+                if refusal:
+                    raise Refused(f"not sent to {item['to']}: {refusal.reason}")
+        stored = store.send(rows)
+        if far and urgent:
+            store.ring_exchange()
+        return stored
+
+    return ask(store_them, patience=PATIENCE_S)
 
 
 def done(id: UUID, result: str | None = None) -> None:
@@ -108,7 +133,22 @@ def done(id: UUID, result: str | None = None) -> None:
 
 def close(id: UUID, reason: str) -> None:
     """Finish a message that cannot be delivered."""
-    ask(lambda store: store.finish(id, reason, delivered=False), patience=PATIENCE_S)
+
+    def finish(store):
+        store.finish(id, reason, delivered=False)
+
+    try:
+        ask(finish, patience=PATIENCE_S)
+    except Refused:
+        # Mail for the other group is closed with the login of the host it is for.
+        exchange = configure(settings())
+        for login in exchange.logins.values() if exchange else ():
+            try:
+                with PostgresStore.connect(login) as store:
+                    return finish(store)
+            except Refused:
+                continue
+        raise
 
 
 def inbox(name: str, *, open_only: bool = True) -> list[Message]:

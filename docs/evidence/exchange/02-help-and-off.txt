@@ -1,0 +1,28 @@
+[1mgroup-a$ agent-wake exchange --help[0m
+usage: agent-wake exchange [-h]
+
+carry mail to and from the other group, until stopped
+
+options:
+  -h, --help  show this help message and exit
+[exit 0]
+
+[1mgroup-a$ agent-wake send --help[0m
+usage: agent-wake send [-h] --to NAME@HOST --subject SUBJECT [--from SENDER]
+                       [--work] [--urgent] [--reply-to ID]
+                       [--origin NAME@HOST] [--id ID] [--json]
+
+store a message for a session, body on standard input
+
+options:
+  -h, --help          show this help message and exit
+  --to NAME@HOST      the session to send to; repeat it for several
+  --subject SUBJECT   one line, up to 200 characters
+  --from SENDER       default: the session in AGENT_WAKE_SESSION
+  --work              ask for a report when done
+  --urgent            for the other group: do not wait for the next sweep
+  --reply-to ID       the message that this answers
+  --origin NAME@HOST  who wrote it, when you only pass it on
+  --id ID             repeat an earlier send with its id
+  --json              print JSON
+[exit 0]
