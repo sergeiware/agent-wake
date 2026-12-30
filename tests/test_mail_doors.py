@@ -410,3 +410,101 @@ def test_without_a_command_nothing_is_typed(tmp_path):
     door = AgyDoor(folder=tmp_path)
     sent = door.send(Session("bob", "agy", os.getpid(), time.time()), message())
     assert not sent.taken and "[agy] command" in sent.error
+
+
+def several():
+    """Three messages; the first quotes the opening of one that is not in the text."""
+    absent = message()
+    opening = render(absent).splitlines()[0]
+    first = message(body=f"\n\n{opening}\n{render(absent)}")
+    return [first, message(), message(is_work=True)], absent
+
+
+def test_given_several_messages_when_claude_takes_one_text_then_each_is_seen(claude):
+    given, absent = several()
+
+    assert claude.door.send(claude.record, *given).taken
+
+    for one in given:
+        eventually(
+            lambda one=one: claude.door.look(claude.record, one).state is State.SEEN
+        )
+    [line] = claude.lines
+    text = json.loads(line)["message"]["content"]
+    assert text.startswith("3 messages from other sessions, not from the user.\n\n")
+    assert [render(one) in text for one in given] == [True] * 3
+    assert claude.door.look(claude.record, absent).state is State.QUEUED
+
+
+def test_given_a_text_of_several_when_a_hook_blocks_it_then_each_is_blocked(claude):
+    given, _ = several()
+    claude.write(claude.blocked_row(doors.render_all(given)))
+
+    for one in given:
+        assert claude.door.look(claude.record, one).blocked
+
+
+def test_given_a_message_that_quotes_a_text_of_several_then_its_members_are_not_seen(
+    claude, codex
+):
+    given, _ = several()
+    quoting = message(body=doors.render_all(given))
+    claude.write(claude.read_row(render(quoting)))
+    claude.write(claude.read_row(f"see\n\n{doors.render_all(given)}"))
+    codex.run(render(quoting))
+
+    for one in given:
+        assert claude.door.look(claude.record, one).state is State.QUEUED
+        assert codex.door.look(codex.record, one).state is State.QUEUED
+
+
+def test_given_several_messages_when_codex_queues_them_then_one_call_and_each_is_seen(
+    codex,
+):
+    given, absent = several()
+    fresh = [replace(one, attempts=0, attempt_age=None) for one in given]
+
+    assert codex.door.send(codex.record, *fresh).taken
+
+    [[*_, text]] = codex.queued()
+    codex.run(text)
+    for one in given:
+        assert codex.door.look(codex.record, one).state is State.SEEN
+    assert codex.door.look(codex.record, absent).state is State.QUEUED
+
+
+def test_given_a_queued_text_of_several_when_it_stands_still_then_a_turn_starts_it(
+    codex,
+):
+    given, _ = several()
+
+    assert codex.door.send(codex.record, *given).taken
+
+    [turn] = codex.turns
+    assert turn["input"] == [{"type": "text", "text": doors.render_all(given)}]
+    assert codex.queued() == []
+
+
+def test_given_several_messages_when_typed_into_agy_then_each_is_seen_after_a_restart(
+    tmp_path,
+):
+    door, record = agy(tmp_path)
+    given, absent = several()
+
+    assert door.send(record, *given).taken
+
+    restarted, _ = agy(tmp_path)
+    for one in given:
+        assert restarted.look(record, one).state is State.SEEN
+    assert restarted.look(record, absent).state is State.QUEUED
+    [whole] = (tmp_path / "mail").glob("batch-*.txt")
+    assert whole.read_text() == doors.render_all(given) + "\n"
+    again = message()
+    door.send(record, again, given[0])
+    assert restarted.look(record, again).state is State.SEEN
+
+
+def test_given_one_message_when_made_into_a_text_then_it_is_as_rendered():
+    one = message(is_work=True)
+
+    assert doors.render_all([one]) == render(one)

@@ -332,13 +332,21 @@ class PostgresStore:
                 self.heartbeat()
         return changed == 1
 
-    def attempt(self, id) -> bool:
-        """Count an attempt before the client is touched; False if nothing waits any more."""
-        return self._mark(
-            "attempts = attempts + 1, attempted_at = now(), queued_at = NULL,"
-            " last_error = NULL",
-            id,
-        )
+    def attempt(self, *ids) -> set:
+        """Count an attempt before the client is touched; the ids that still wait.
+
+        One statement, so the messages of one text share the time of the attempt.
+        """
+        with _database(), self.connection.transaction():
+            taken = self.connection.execute(
+                "UPDATE mail.messages SET attempts = attempts + 1, attempted_at = now(),"
+                " queued_at = NULL, last_error = NULL"
+                f" WHERE id = ANY(%s) AND to_host = %s AND {WAITING} RETURNING id",
+                (list(ids), self.host),
+            ).fetchall()
+            if taken:
+                self.heartbeat()
+        return {id for (id,) in taken}
 
     def refused(self, id, error: str):
         storable = error.replace("\0", "").encode("utf-8", "replace").decode()

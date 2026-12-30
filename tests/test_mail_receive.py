@@ -22,7 +22,7 @@ from mail_stand_ins import (
 
 from agent_wake.events import write_record
 from agent_wake.liveness import _ps_start, exit_handle, process_start
-from agent_wake.mail import doors
+from agent_wake.mail import doors, receive
 from agent_wake.mail.doors import ClaudeDoor, Look, Sent, State
 from agent_wake.mail.receive import Receiver, next_look, serve
 from agent_wake.mail.store import (
@@ -40,8 +40,12 @@ pytest.importorskip("psycopg")
 class FakeDoor:
     """Takes every message unless told to refuse, and shows it unless told not to."""
 
+    keeps_queue = False
+
     def __init__(self):
         self.sent, self.refuse, self.shows = [], set(), True
+        #: The ids in each text; ``sent`` names each text by its first one.
+        self.texts = []
         self.otherwise = Look(State.QUEUED)
         self.seen, self.learned = set(), None
         self.refuse_ids = set()
@@ -49,12 +53,14 @@ class FakeDoor:
     def pause(self, _session):
         return 0
 
-    def send(self, session, message):
-        self.sent.append((session.name, message.id))
-        if session.name in self.refuse or message.id in self.refuse_ids:
+    def send(self, session, *messages):
+        ids = [one.id for one in messages]
+        self.sent.append((session.name, ids[0]))
+        self.texts.append(ids)
+        if session.name in self.refuse or self.refuse_ids.intersection(ids):
             return Sent(False, "no thanks")
         if self.shows:
-            self.seen.add(message.id)
+            self.seen.update(ids)
         return Sent(True, session_id=self.learned)
 
     def look(self, _session, message):
@@ -79,6 +85,7 @@ def host(database, records, process):
         door, clock = FakeDoor(), Clock()
 
         def __init__(self):
+            self.database = database
             self.store = database.store("host-b")
             self.restart()
 
@@ -92,9 +99,10 @@ def host(database, records, process):
             records.up(name, "claude", child.pid)
             return child
 
-        def send(self, *names, subject="s"):
+        def send(self, *names, subject="s", body="b", work=False):
             rows = [
-                Message(uuid4(), "bob", "host-b", name, subject, "b") for name in names
+                Message(uuid4(), "bob", "host-b", name, subject, body, is_work=work)
+                for name in names
             ]
             return [one.id for one in self.store.send(rows)]
 
@@ -416,6 +424,7 @@ def test_given_a_message_that_a_hook_blocks_when_others_wait_then_it_is_named_an
 def test_given_sixty_messages_when_claude_limits_the_rate_then_none_is_dropped(
     host, tmp_path, short_socket_dir, monkeypatch
 ):
+    monkeypatch.setattr(receive, "BATCH_MAX", 1)  # Sixty texts, not two.
     clock = Clock()
     door_time = SimpleNamespace(time=time.time, monotonic=clock)
     monkeypatch.setattr(doors, "time", door_time)
@@ -473,7 +482,10 @@ def test_given_a_lost_message_when_the_door_pauses_then_it_goes_as_soon_as_allow
     assert host.door.sent == [("ann", lost)] * 2
 
 
-def test_given_forty_messages_when_a_session_shows_none_then_five_are_under_way(host):
+def test_given_forty_messages_when_a_session_shows_none_then_five_are_under_way(
+    host, monkeypatch
+):
+    monkeypatch.setattr(receive, "BATCH_MAX", 1)  # Forty texts, not one.
     host.session("ann")
     host.round()
     host.door.shows = False
@@ -696,3 +708,196 @@ def test_given_an_address_when_parsed_then_only_name_at_host_is_one():
     for text in ("bob", "@host", "bob@", "a@b@c", "../x@h"):
         with pytest.raises(ValueError):
             Address.parse(text)
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="needs Unix sockets")
+def test_given_a_hundred_waiting_messages_when_delivered_then_at_most_three_texts(
+    host, tmp_path, short_socket_dir
+):
+    claude = Claude(short_socket_dir, tmp_path / "claude", host.session("ann").pid)
+    host.door = ClaudeDoor(claude.home)
+    host.restart()
+    host.round()
+    messages = host.send(*["ann"] * 100)
+
+    def all_seen():
+        host.round()
+        host.age(3)
+        return len(host.delivered()) == 100
+
+    eventually(all_seen)
+    claude.close()
+
+    assert len(claude.lines) <= 3
+    assert host.delivered() == messages
+    attempts = "SELECT attempts, count(*) FROM mail.messages GROUP BY attempts"
+    assert host.database.admin(attempts) == [(1, 100)]
+
+
+def test_given_work_and_other_mail_when_batched_then_work_goes_first_oldest_first(host):
+    host.session("ann")
+    host.round()
+    [a] = host.send("ann")
+    [b] = host.send("ann", work=True)
+    [c] = host.send("ann")
+    [d] = host.send("ann", work=True)
+
+    host.round()
+
+    assert host.door.texts == [[b, d, a, c]]
+
+
+def test_given_more_than_fifty_messages_when_batched_then_fifty_to_a_text(host):
+    host.session("ann")
+    host.round()
+    messages = host.send(*["ann"] * 120)
+
+    host.round()
+
+    assert [len(one) for one in host.door.texts] == [50, 50, 20]
+    assert sum(host.door.texts, []) == messages == host.delivered()
+
+
+def test_given_large_messages_when_batched_then_a_text_stays_within_its_size(host):
+    host.session("ann")
+    host.round()
+    messages = host.send(*["ann"] * 5, body="x" * 50_000)
+
+    host.round()
+
+    assert [len(one) for one in host.door.texts] == [2, 2, 1]
+    assert sum(host.door.texts, []) == messages
+
+
+@pytest.mark.parametrize("fault", ["refused", "blocked", "lost"])
+def test_given_a_text_of_several_that_fails_when_retried_then_one_by_one(host, fault):
+    host.session("ann")
+    host.round()
+    host.door.shows = False
+    messages = host.send(*["ann"] * 8)
+    if fault == "refused":
+        host.door.refuse_ids = {messages[0]}
+    host.round()
+    assert host.door.texts == [messages]
+    if fault == "blocked":
+        host.door.otherwise = Look(State.ABSENT, blocked="a prompt hook blocked it: no")
+    elif fault == "lost":
+        host.door.otherwise = Look(State.ABSENT)
+    host.door.shows, host.door.refuse_ids = True, set()
+
+    for _ in range(3):
+        host.age(60 if fault == "lost" else 5)
+        host.clock.ahead += 5
+        host.round()
+        host.door.otherwise = Look(State.QUEUED)
+
+    assert host.door.texts[1:] == [[one] for one in messages]
+    assert sorted(host.delivered(), key=messages.index) == messages
+
+
+def test_given_one_bad_message_in_a_text_when_refused_then_the_others_pass(host):
+    host.session("ann")
+    host.round()
+    messages = host.send(*["ann"] * 8)
+    host.door.refuse_ids = {messages[3]}
+
+    for _ in range(12):
+        host.round()
+        host.clock.ahead += 300
+        host.age(300)
+
+    assert host.delivered() == [one for one in messages if one != messages[3]]
+
+
+def test_given_a_client_that_keeps_its_queue_when_a_text_is_lost_then_it_goes_whole(
+    host,
+):
+    host.session("ann")
+    host.round()
+    host.door.keeps_queue, host.door.shows = True, False
+    messages = host.send(*["ann"] * 8)
+    host.round()
+    host.door.otherwise, host.door.shows = Look(State.ABSENT), True
+    [fresh] = host.send("ann")
+    host.age(60)
+
+    host.round()
+
+    assert sorted(host.door.texts[1:], key=len) == [[fresh], messages]
+
+
+def test_given_the_receiver_restarts_after_a_text_of_several_then_nothing_goes_twice(
+    host,
+):
+    host.session("ann")
+    host.round()
+    host.door.shows = False
+    messages = host.send(*["ann"] * 8)
+    host.round()
+
+    host.restart()
+    host.round()
+    host.door.seen.update(messages)
+    host.age(5)
+    host.round()
+
+    assert host.door.texts == [messages] and host.delivered() == messages
+
+
+def test_given_an_unseen_text_of_several_when_more_mail_comes_then_it_goes_at_once(
+    host,
+):
+    host.session("ann")
+    host.round()
+    host.door.shows = False
+    messages = host.send(*["ann"] * 8)
+    host.round()
+    [more] = host.send("ann")
+
+    host.round()
+
+    assert host.door.texts == [messages, [more]], (
+        "eight messages are one text under way"
+    )
+
+
+def test_given_more_lost_messages_than_may_be_under_way_then_the_rest_follow_at_once(
+    host,
+):
+    host.session("ann")
+    host.round()
+    host.door.shows = False
+    messages = host.send(*["ann"] * 12)
+    host.round()
+    host.door.otherwise = Look(State.ABSENT)
+    host.age(60)
+    host.round()
+    assert host.door.texts[1:] == [[one] for one in messages[:5]]
+
+    host.door.seen.update(messages[:5])
+    host.age(1)
+    host.round()
+
+    assert host.door.texts[6:] == [[one] for one in messages[5:10]]
+
+
+def test_given_five_unseen_texts_when_more_mail_comes_then_it_goes_as_one_text(host):
+    host.session("ann")
+    host.round()
+    host.door.shows = False
+    first = []
+    for _ in range(5):
+        first += host.send("ann")
+        host.round()
+    later = host.send(*["ann"] * 3)
+    host.round()
+    assert host.door.texts == [[one] for one in first]
+
+    host.restart()
+    host.round()
+    assert len(host.door.texts) == 5, "the count of texts is in the rows"
+    host.door.seen.add(first[0])
+    host.age(60)
+    host.round()
+
+    assert host.door.texts[5:] == [later]

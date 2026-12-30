@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import sys
 import time
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
+from itertools import takewhile
 
 from ..liveness import exit_handle
 from ..sources.watch import WatchUnavailable, native_watch
 from ..waiting import wait_readable
-from .doors import Door, Look, Sent, State, same_process
+from .doors import Door, Look, Sent, State, fitting, same_process
 from .sessions import Records, Session, running
 from .store import Message, Unavailable
 
@@ -26,8 +28,11 @@ REFUSALS = (5, 15, 60, 300)
 #: Seconds before a message that vanished is given again, by attempts. The growth limits the
 #: copies when a client's new release records messages in a way that ``look`` cannot read.
 VANISHED = (60, 300, 1500, 3600)
-#: How many messages a session may have without showing them: what can be lost with it.
+#: How many texts a session may have without showing them. It bounds the client's queue;
+#: what a session takes with it when it dies is still in the table and is given again.
 UNDER_WAY = 5
+#: How many messages one text holds at most.
+BATCH_MAX = 50
 RECONNECT_MAX_S = 30
 HEARTBEAT_S = 5 * 60
 
@@ -131,7 +136,9 @@ class Receiver:
         door = self.doors.get(session.client)
         process = session.pid, session.pid_started
         failures, retry_at = self.refusals.get(process, (0, 0))
-        due, ready, under_way = [], [], 0
+        due, ready, under_way = [], [], set()
+        # Messages of one text share the time of their attempt.
+        shared = Counter(one.attempt_age for one in messages if one.attempts)
         for message in messages:
             if (aside := self._set_aside(session, message)) > 0:
                 due.append(aside)
@@ -141,7 +148,8 @@ class Receiver:
                 continue
             age, last = message.attempt_age, self.looked.get((message.id, process))
             if last is None or next_look(last) <= age:
-                state = self._look(door, session, message)
+                alone = shared[message.attempt_age] == 1
+                state = self._look(door, session, message, alone)
                 if state is State.SEEN:
                     continue
                 self.looked[message.id, process] = age
@@ -151,30 +159,35 @@ class Receiver:
                 ):
                     ready.append(message)
                     continue
-            under_way += 1
+            under_way.add(message.attempt_age)
             due.append(next_look(age) - age)
+        ready.sort(key=lambda one: not one.is_work)
         if ready and retry_at > self.clock():
             self._look_again(ready, process)
             return [*due, retry_at - self.clock()]
-        doubted = False
-        while ready and under_way < UNDER_WAY:
+        doubted, texts = False, len(under_way)
+        while ready and texts < UNDER_WAY:
             if door and (pause := door.pause(session)) > 0:
                 due.append(pause)
-                self._look_again(ready, process)
                 break
-            message = ready.pop(0)
-            if message.last_error is not None and door:
-                if self._look(door, session, message) is State.SEEN:
+            batch = self._next_text(door, ready)
+            head = batch[0]
+            if head.last_error is not None and door:
+                if self._look(door, session, head) is State.SEEN:
                     continue
-            if not self.store.attempt(message.id):
+            taken = self.store.attempt(*(one.id for one in batch))
+            batch = [one for one in batch if one.id in taken]
+            if not batch:
                 continue
-            self.blocked.discard(message.id)
-            sent = self._hand_over(door, session, message)
+            self.blocked -= taken
+            sent = self._hand_over(door, session, batch)
             if sent.error:
-                log(f"{message.id} for {session.name}: {sent.error}")
+                ids = ", ".join(str(one.id) for one in batch)
+                log(f"{ids} for {session.name}: {sent.error}")
             if not sent.taken:
-                self.store.refused(message.id, sent.error or "refused")
-                if message.attempts + 1 >= len(REFUSALS) and not doubted:
+                for message in batch:
+                    self.store.refused(message.id, sent.error or "refused")
+                if head.attempts + 1 >= len(REFUSALS) and not doubted:
                     # Is it the message or the session? The least tried one can tell.
                     doubted = True
                     due.append(REFUSALS[-1])
@@ -183,34 +196,65 @@ class Receiver:
                 # This ends the session's turn, so it costs the others few door calls.
                 wait = REFUSALS[min(failures, len(REFUSALS) - 1)]
                 self.refusals[process] = failures + 1, self.clock() + wait
+                self._look_again(ready, process)
                 return [*due, wait]
             self.refusals.pop(process, None)
             doubted = False
             if sent.session_id:
                 session = self.records.learn(session, sent.session_id)
-            self.looked[message.id, process] = 0
-            message = replace(
-                message,
-                attempts=message.attempts + 1,
-                attempt_age=0.0,
-                last_error=None,
-                queued_at=None,
-            )
-            if self._look(door, session, message) is not State.SEEN:
-                under_way += 1
+            unseen = False
+            for message in batch:
+                self.looked[message.id, process] = 0
+                message = replace(
+                    message,
+                    attempts=message.attempts + 1,
+                    attempt_age=0.0,
+                    last_error=None,
+                    queued_at=None,
+                )
+                state = self._look(door, session, message, len(batch) == 1)
+                unseen |= state is not State.SEEN
+            if unseen:
+                texts += 1
                 due.append(LOOKS[0])
+        self._look_again(ready, process)
         return due
 
-    def _hand_over(self, door, session, message) -> Sent:
+    def _next_text(self, door, ready: list[Message]) -> list[Message]:
+        """Take from ``ready`` what goes into one text.
+
+        New messages go together. One that was handed over before goes alone, so a bad one
+        holds up no other; only a stored text that did not run is given again as it was.
+        """
+        head = ready[0]
+        if not head.attempts:
+            group = list(takewhile(lambda one: not one.attempts, ready))
+        elif head.last_error is None and door and door.keeps_queue:
+            group = [
+                one
+                for one in ready
+                if one.last_error is None and one.attempt_age == head.attempt_age
+            ]
+        else:
+            group = [head]
+        batch = group[: fitting(group[:BATCH_MAX])]
+        for one in batch:
+            ready.remove(one)
+        return batch
+
+    def _hand_over(self, door, session, batch) -> Sent:
         if door is None:
             return Sent(False, f"no door is configured for client {session.client}")
         try:
-            return door.send(session, message)
+            return door.send(session, *batch)
         except Exception as exc:  # noqa: BLE001 - one session's door must not stop the rest
             return Sent(False, f"the door failed: {exc!r}")
 
-    def _look(self, door, session, message) -> State:
-        """Read the conversation and note the result."""
+    def _look(self, door, session, message, alone=True) -> State:
+        """Read the conversation and note the result.
+
+        A blocked text of several says nothing about which one: each is tried at once, alone.
+        """
         try:
             look = door.look(session, message)
         except Exception as exc:  # noqa: BLE001 - as above
@@ -220,7 +264,8 @@ class Receiver:
             self.store.delivered(message.id)
         elif look.blocked:
             log(f"{message.id} for {session.name}: {look.blocked}")
-            self.blocked.add(message.id)
+            if alone:
+                self.blocked.add(message.id)
             self.store.refused(message.id, look.blocked)
         elif look.busy != (message.queued_at is not None):
             self.store.queued(message.id, look.busy)
