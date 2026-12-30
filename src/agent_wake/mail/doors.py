@@ -230,6 +230,14 @@ class ClaudeDoor:
             return None
         return next(self.home.glob(f"projects/*/{session_id}.jsonl"), None)
 
+    def _read_from_here(self, live, messages):
+        transcript = self._transcript(live.get("sessionId"))
+        size = transcript.stat().st_size if transcript else 0
+        for message in messages:
+            self.readings.pop(message.id, None)
+            if transcript:
+                self.readings[message.id] = {transcript: size}
+
     def send(self, session, *messages):
         if not hasattr(socket, "AF_UNIX"):
             return Sent(False, "this door needs Unix sockets")
@@ -240,12 +248,7 @@ class ClaudeDoor:
         path = live.get("messagingSocketPath")
         if not isinstance(path, str):
             return Sent(False, "the session has no message socket")
-        transcript = self._transcript(live.get("sessionId"))
-        size = transcript.stat().st_size if transcript else 0
-        for message in messages:
-            self.readings.pop(message.id, None)
-            if transcript:
-                self.readings[message.id] = {transcript: size}
+        self._read_from_here(live, messages)
         self.pause(session)
         process = session.pid, session.pid_started
         self.rested_at[process] = (
