@@ -228,7 +228,16 @@ class ClaudeDoor:
     def _transcript(self, session_id) -> Path | None:
         if not re.fullmatch(r"[A-Za-z0-9-]+", str(session_id)):
             return None
-        return next(self.home.glob(f"projects/*/{session_id}.jsonl"), None)
+        matches: list[tuple[int, Path]] = []
+        for path in self.home.glob(f"projects/*/{session_id}.jsonl"):
+            try:
+                mtime_ns = path.stat().st_mtime_ns
+            except OSError:
+                continue
+            matches.append((mtime_ns, path))
+        if not matches:
+            return None
+        return max(matches, key=lambda item: item[0])[1]
 
     def _read_from_here(self, live, messages):
         transcript = self._transcript(live.get("sessionId"))
