@@ -120,10 +120,11 @@ def test_given_a_silent_claude_session_when_idle_for_a_minute_then_the_message_i
     for status in ("busy", "waiting"):  # Waiting is a permission prompt or a menu.
         claude.status(status, seconds_ago=7000)
         assert look() == Look(State.QUEUED, busy=True)
-    claude.status("idle", seconds_ago=50)
-    assert look() == Look(State.QUEUED)
-    claude.status("idle", seconds_ago=61)
-    assert look() == Look(State.ABSENT)
+    for status in ("idle", "shell"):
+        claude.status(status, seconds_ago=50)
+        assert look() == Look(State.QUEUED)
+        claude.status(status, seconds_ago=61)
+        assert look() == Look(State.ABSENT)
     assert claude.door.look(claude.record, one) == Look(State.QUEUED), "sent just now"
 
     claude.write(

@@ -277,9 +277,11 @@ class ClaudeDoor:
                 if found.state is State.SEEN:
                     self.readings.pop(message.id, None)
                 return found
-        busy = live.get("status") not in {"idle", None}
+        status = live.get("status")
+        idle_statuses = {"idle", "shell"}
+        busy = status not in {*idle_statuses, None}
         since = live.get("statusUpdatedAt")
-        known = live.get("status") == "idle" and isinstance(since, int)
+        known = status in idle_statuses and isinstance(since, int)
         rested = time.time() - since / 1000 if known else 0
         # The queue lives in the process: a new one never had what the old one was given.
         lost = min(rested, message.attempt_age) >= IDLE_S or not same_process(
