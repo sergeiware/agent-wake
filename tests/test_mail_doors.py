@@ -150,6 +150,38 @@ def test_given_a_new_claude_process_when_looked_at_then_the_old_ones_queue_is_go
     assert look == Look(State.ABSENT, busy=True)
 
 
+def test_given_a_migrated_claude_transcript_when_looked_at_then_newest_copy_is_read(
+    claude,
+):
+    import os
+
+    stale_dir = claude.door.home / "projects" / "aaa-stale-project"
+    stale_dir.mkdir(parents=True, exist_ok=True)
+    stale_file = stale_dir / claude.transcript.name
+    stale_file.write_text("", encoding="utf-8")
+    claude.transcript.parent.mkdir(parents=True, exist_ok=True)
+    claude.transcript.write_text("", encoding="utf-8")
+    now = time.time()
+    os.utime(stale_file, (now - 3600, now - 3600))
+    os.utime(claude.transcript, (now, now))
+
+    claude.reads = False
+    one = message()
+    claude.door.send(claude.record, one)
+    claude.write(
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "queued_command",
+                "prompt": render(one),
+                "origin": {"kind": "peer"},
+            },
+        }
+    )
+    assert claude.door._transcript(claude.session_id) == claude.transcript
+    assert claude.door.look(claude.record, one) == Look(State.SEEN)
+
+
 def test_given_a_message_that_only_quotes_another_when_looked_at_then_not_seen(
     claude, codex
 ):
