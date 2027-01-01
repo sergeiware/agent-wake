@@ -285,6 +285,9 @@ Claude Code is reached through the message socket of its session, and needs
 is reached through `codex queue` and its app server.
 A T3 Code thread is reached through `t3 thread send`: register it with `--client t3`,
 the T3 server's process id and `--session-id <thread>`.
+That command waits for a running turn to end. For a thread that Claude runs, mail that
+arrives during a turn goes through the Claude process's own message socket instead, so it is
+read between two steps.
 
 agy has no socket or queue, so a line is typed into it by a command that you name under
 `[agy]`. The line points at a file with the whole message, and the message counts as
