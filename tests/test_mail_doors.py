@@ -19,7 +19,15 @@ from mail_stand_ins import (
 )
 
 from agent_wake.mail import doors
-from agent_wake.mail.doors import AgyDoor, ClaudeDoor, CodexDoor, Look, State, render
+from agent_wake.mail.doors import (
+    AgyDoor,
+    ClaudeDoor,
+    CodexDoor,
+    Look,
+    State,
+    T3Door,
+    render,
+)
 from agent_wake.mail.sessions import Session
 from agent_wake.mail.store import Message
 
@@ -541,3 +549,53 @@ def test_given_one_message_when_made_into_a_text_then_it_is_as_rendered():
     one = message(is_work=True)
 
     assert doors.render_all([one]) == render(one)
+
+
+T3 = """import json, pathlib, sys
+folder = pathlib.Path(__file__).parent
+rows = folder / "rows.json"
+sent = json.loads(rows.read_text()) if rows.exists() else []
+if sys.argv[2] == "send":
+    sent.append({"role": "user", "text": sys.stdin.read()})
+    rows.write_text(json.dumps(sent))
+else:
+    thread = json.loads((folder / "thread.json").read_text())
+    print(json.dumps({"thread": thread, "messages": sent}))
+"""
+
+
+def t3(tmp_path, **thread):
+    (tmp_path / "t3.py").write_text(T3)
+    (tmp_path / "thread.json").write_text(json.dumps(thread))
+    door = T3Door((sys.executable, str(tmp_path / "t3.py")), tmp_path)
+    return door, Session("bob", "t3", 1, time.time() - 3600, "mcp:thread")
+
+
+def test_given_a_t3_thread_when_sent_then_the_message_is_seen_in_it(tmp_path):
+    door, session = t3(tmp_path, status="idle")
+    one = message()
+
+    assert door.send(session, one).taken
+
+    assert door.look(session, one).state is State.SEEN
+
+
+@pytest.mark.parametrize(
+    "thread, state",
+    [
+        ({"status": "running", "activeRunId": "r"}, State.QUEUED),
+        ({"status": "idle"}, State.ABSENT),
+    ],
+)
+def test_given_a_t3_thread_without_the_message_then_only_a_resting_one_lost_it(
+    tmp_path, thread, state
+):
+    door, session = t3(tmp_path, **thread)
+
+    assert door.look(session, message(attempt_age=120.0)).state is state
+
+
+def test_given_no_t3_command_when_sent_then_it_is_refused(tmp_path):
+    door = T3Door((str(tmp_path / "gone"),), tmp_path)
+
+    assert not door.send(Session("bob", "t3", 1, 0.0, "mcp:thread"), message()).taken

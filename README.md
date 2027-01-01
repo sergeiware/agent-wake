@@ -283,6 +283,8 @@ up to 25 at once after a quiet minute.
 Claude Code is reached through the message socket of its session, and needs
 `"crossSessionInbound": "accept"` in the user settings if it skips permission prompts. Codex
 is reached through `codex queue` and its app server.
+A T3 Code thread is reached through `t3 thread send`: register it with `--client t3`,
+the T3 server's process id and `--session-id <thread>`.
 
 agy has no socket or queue, so a line is typed into it by a command that you name under
 `[agy]`. The line points at a file with the whole message, and the message counts as

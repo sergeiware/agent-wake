@@ -357,6 +357,9 @@ def _turn_started(turn_id) -> float:
     return (turn.int >> 80) / 1000 if turn.version == 7 else float("inf")
 
 
+T3_AT_REST = {"idle", "completed", "failed", "interrupted"}
+
+
 class CodexDoor:
     """``codex queue``, confirmed and if need be started through the app server.
 
@@ -465,6 +468,71 @@ class CodexDoor:
             return Look(State.ABSENT if lost else State.QUEUED, busy)
 
         return ask(self.app_server, find)
+
+
+class T3Door:
+    """``t3 thread send``, confirmed in the thread's messages.
+
+    T3 stores what it takes: a busy thread runs it after the turn under way. The session
+    id of the record is the T3 thread id, and the record's process is the T3 server.
+    """
+
+    keeps_queue = True
+
+    def __init__(
+        self, command: Sequence[str] = ("t3",), base_dir: str | Path | None = None
+    ):
+        self.command = list(command)
+        self.base_dir = Path(
+            base_dir or os.environ.get("T3CODE_HOME") or Path.home() / ".t3"
+        ).expanduser()
+
+    def pause(self, _session):
+        return 0
+
+    def _run(self, *arguments, text=None):
+        return subprocess.run(
+            [*self.command, "thread", *arguments, "--base-dir", str(self.base_dir)],
+            input=text,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=CALL_S,
+            check=False,
+        )
+
+    def send(self, session, *messages):
+        thread = session.session_id
+        if not thread:
+            return Sent(False, "the session record has no T3 thread id")
+        try:
+            done = self._run("send", thread, "-", "--json", text=render_all(messages))
+        except subprocess.TimeoutExpired:
+            return Sent(True, "t3 thread send did not finish in time")
+        except OSError as exc:
+            return Sent(False, f"cannot run t3: {exc.strerror}")
+        if done.returncode:
+            said = " ".join((done.stderr or done.stdout).split())
+            return Sent(False, f"t3 thread send exit {done.returncode}: {said}")
+        return Sent(True)
+
+    def look(self, session, message):
+        thread = session.session_id
+        if not thread:
+            return Look(State.QUEUED)
+        done = self._run("show", thread, "--messages", str(PAGE), "--json")
+        if done.returncode:
+            raise OSError(f"t3 thread show exit {done.returncode}")
+        view = json.loads(done.stdout)
+        if any(
+            row.get("role") == "user" and opens_with(row.get("text") or "", message)
+            for row in view["messages"]
+        ):
+            return Look(State.SEEN)
+        shown = view["thread"]
+        busy = bool(shown.get("activeRunId")) or shown.get("status") not in T3_AT_REST
+        lost = not busy and message.attempt_age >= IDLE_S
+        return Look(State.ABSENT if lost else State.QUEUED, busy)
 
 
 class AgyDoor:
@@ -606,7 +674,7 @@ class AgyDoor:
             return None
 
 
-DOORS = {"agy": AgyDoor, "claude": ClaudeDoor, "codex": CodexDoor}
+DOORS = {"agy": AgyDoor, "claude": ClaudeDoor, "codex": CodexDoor, "t3": T3Door}
 
 
 def open_doors(settings: dict) -> dict[str, Door]:
