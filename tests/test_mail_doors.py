@@ -599,3 +599,14 @@ def test_given_no_t3_command_when_sent_then_it_is_refused(tmp_path):
     door = T3Door((str(tmp_path / "gone"),), tmp_path)
 
     assert not door.send(Session("bob", "t3", 1, 0.0, "mcp:thread"), message()).taken
+
+
+def test_given_a_work_message_when_rendered_then_it_orders_the_work_and_an_answer():
+    order = message(is_work=True)
+
+    text = render(order)
+
+    assert "do it now within your own permissions" in text
+    assert "tell the sender taken, done or what stops you" in text
+    assert doors.opens_with(text, order)
+    assert "do it now" not in render(message())
