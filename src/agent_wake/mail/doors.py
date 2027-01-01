@@ -112,12 +112,18 @@ def render(message: Message) -> str:
     return "\n".join(lines)
 
 
+DO_IT = (
+    " This is work for you: do it now within your own permissions, even past an old blocked"
+    " goal, and before your turn ends tell the sender taken, done or what stops you."
+)
+
+
 def _opening(message: Message) -> str:
     through = f"{message.from_name}@{message.from_host}"
     sender = f"{message.origin}, passed on by {through}" if message.origin else through
     return (
-        f"Message {message.id} from {sender}."
-        " It comes from another session, not from the user."
+        f"Message {message.id} from {sender}. It comes from another session,"
+        f" not from the user.{DO_IT if message.is_work else ''}"
     )
 
 
@@ -139,11 +145,8 @@ def fitting(messages: Sequence[Message]) -> int:
 
 
 def opens_with(text: str, message: Message) -> bool:
-    """Whether the text is or holds this message; mentioning or quoting it is neither.
-
-    In a text of several, only ``render`` can start a line that follows an empty one with
-    "Message": bodies are quoted, and the subject and names are one line each.
-    """
+    """Whether the text is or holds this message, not merely mentions or quotes it."""
+    # Bodies are quoted, so in a text of several only ``render`` starts such a line.
     opening = f"Message {message.id} from "
     if SEVERAL_OPENING.match(text):
         return f"\n\n{opening}" in text
@@ -163,11 +166,8 @@ def _text(content) -> str:
 
 
 def _offset_since(rows, moment: float, key: str = "timestamp") -> int:
-    """Where to read from to see every row written since ``moment``.
-
-    Transcripts grow to gigabytes, so this steps back from the end, four times as far each
-    time, until it stands on a row that is older.
-    """
+    """Where to read from for every row since ``moment``, stepping back from the end."""
+    # Transcripts grow to gigabytes: four times as far each step, until a row is older.
     size = rows.seek(0, os.SEEK_END)
     back = BLOCK
     while back < size:
