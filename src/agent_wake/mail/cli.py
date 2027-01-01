@@ -92,7 +92,7 @@ def add_parsers(commands):
     up.set_defaults(run=_session_up)
     up.add_argument("name", help="the session's name on this host")
     up.add_argument(
-        "--client", required=True, help="which program it runs: claude, codex"
+        "--client", required=True, help="which program it runs: claude, codex, t3"
     )
     up.add_argument("--pid", type=int, required=True, help="process id of the client")
     up.add_argument("--session-id", help="the client's own id for the session")

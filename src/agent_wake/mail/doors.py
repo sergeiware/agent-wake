@@ -467,6 +467,43 @@ class CodexDoor:
         return ask(self.app_server, find)
 
 
+class T3Door:
+    keeps_queue = True
+
+    def __init__(self, command: Sequence[str] = ("t3",), base_dir=None):
+        home = base_dir or os.environ.get("T3CODE_HOME") or Path.home() / ".t3"
+        self.command, self.base_dir = list(command), str(Path(home).expanduser())
+
+    pause = CodexDoor.pause
+
+    def _run(self, *arguments, text=None):
+        line = [*self.command, "thread", *arguments, "--base-dir", self.base_dir]
+        return subprocess.run(
+            [*line, "--json"], input=text, capture_output=True, text=True,
+            errors="replace", timeout=CALL_S, check=True,
+        ).stdout  # fmt: skip
+
+    def send(self, session, *messages):
+        try:
+            self._run("send", session.session_id, "-", text=render_all(messages))
+        except subprocess.TimeoutExpired:
+            return Sent(True, "t3 thread send did not finish in time")
+        except (OSError, subprocess.CalledProcessError) as exc:
+            return Sent(False, f"t3 thread send failed: {getattr(exc, 'stderr', exc)}")
+        return Sent(True)
+
+    def look(self, session, message):
+        arguments = "show", session.session_id, "--messages", str(PAGE)
+        view = json.loads(self._run(*arguments))
+        for row in view["messages"]:
+            if row.get("role") == "user" and opens_with(row.get("text") or "", message):
+                return Look(State.SEEN)
+        resting = "idle completed failed interrupted".split()
+        busy = view["thread"]["status"] not in resting
+        lost = not busy and message.attempt_age >= IDLE_S
+        return Look(State.ABSENT if lost else State.QUEUED, busy)
+
+
 class AgyDoor:
     """One line, typed into the session by a command that you name.
 
@@ -606,7 +643,7 @@ class AgyDoor:
             return None
 
 
-DOORS = {"agy": AgyDoor, "claude": ClaudeDoor, "codex": CodexDoor}
+DOORS = {"agy": AgyDoor, "claude": ClaudeDoor, "codex": CodexDoor, "t3": T3Door}
 
 
 def open_doors(settings: dict) -> dict[str, Door]:
