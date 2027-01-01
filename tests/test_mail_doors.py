@@ -567,8 +567,25 @@ else:
 def t3(tmp_path, **thread):
     (tmp_path / "t3.py").write_text(T3)
     (tmp_path / "thread.json").write_text(json.dumps(thread))
-    door = T3Door((sys.executable, str(tmp_path / "t3.py")), tmp_path)
+    command = sys.executable, str(tmp_path / "t3.py")
+    door = T3Door(command, tmp_path, tmp_path / "no-claude")
     return door, Session("bob", "t3", 1, time.time() - 3600, "mcp:thread")
+
+
+def test_given_a_busy_t3_thread_run_by_claude_then_the_running_turn_gets_the_message(
+    claude, tmp_path
+):
+    path = claude.home / "sessions" / f"{claude.record.pid}.json"
+    live = json.loads(path.read_text())
+    path.write_text(json.dumps(live | {"entrypoint": "t3-code", "name": "bob"}))
+    stand_in, session = t3(tmp_path, status="running", activeRunId="r")
+    door = T3Door(stand_in.command, tmp_path, claude.home)
+    one = message()
+
+    assert door.send(session, one).taken
+
+    eventually(lambda: door.look(session, one).state is State.SEEN)
+    assert claude.lines and not (tmp_path / "rows.json").exists()
 
 
 def test_given_a_t3_thread_when_sent_then_the_message_is_seen_in_it(tmp_path):

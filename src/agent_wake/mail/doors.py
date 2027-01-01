@@ -14,13 +14,14 @@ import socket
 import subprocess
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Protocol
 from uuid import UUID
 
+from ..liveness import process_start
 from .app_server import ask
 from .sessions import Session, state_folder
 from .store import Message
@@ -468,9 +469,20 @@ class CodexDoor:
 
 
 class T3Door:
+    """``t3 thread send`` into a busy thread waits for the turn to end.
+
+    A thread that Claude runs also has Claude Code's own socket, which is read between
+    two steps of a turn, so a busy one is given the text there.
+    """
+
     keeps_queue = True
 
-    def __init__(self, command: Sequence[str] = ("t3",), base_dir=None):
+    def __init__(
+        self, command: Sequence[str] = ("t3",), base_dir=None, claude_home=None
+    ):
+        self.claude = ClaudeDoor(claude_home)
+        #: Per message: the Claude process that was given it.
+        self.steered = {}
         home = base_dir or os.environ.get("T3CODE_HOME") or Path.home() / ".t3"
         self.command, self.base_dir = list(command), str(Path(home).expanduser())
 
@@ -483,7 +495,48 @@ class T3Door:
             errors="replace", timeout=CALL_S, check=True,
         ).stdout  # fmt: skip
 
+    def _busy(self, thread) -> bool:
+        return thread["status"] not in "idle completed failed interrupted".split()
+
+    def _claude_process(self, session) -> Session | None:
+        """The live Claude process that T3 started under this session's name."""
+        for path in self.claude.home.glob("sessions/*.json"):
+            try:
+                live = json.loads(path.read_text(encoding="utf-8"))
+                if (live["entrypoint"], live["name"]) != ("t3-code", session.name):
+                    continue
+                pid = int(live["pid"])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if (started := process_start(pid)) is not None:
+                return replace(session, client="claude", pid=pid, pid_started=started)
+        return None
+
+    def _steer(self, session, messages) -> bool:
+        if (turn := self._claude_process(session)) is None:
+            return False
+        try:
+            view = json.loads(self._run("show", session.session_id, "--messages", "1"))
+            if not self._busy(view["thread"]):
+                return False
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            return False
+        if not self.claude.send(turn, *messages).taken:
+            return False
+        self.steered.update({message.id: turn for message in messages})
+        return True
+
+    def _seen_by_claude(self, message) -> bool:
+        if not (turn := self.steered.get(message.id)):
+            return False
+        try:
+            return self.claude.look(turn, message).state is State.SEEN
+        except (OSError, ValueError):  # The process ended with its turn.
+            return False
+
     def send(self, session, *messages):
+        if self._steer(session, messages):
+            return Sent(True)
         try:
             self._run("send", session.session_id, "-", text=render_all(messages))
         except subprocess.TimeoutExpired:
@@ -493,13 +546,15 @@ class T3Door:
         return Sent(True)
 
     def look(self, session, message):
+        if self._seen_by_claude(message):
+            self.steered.pop(message.id, None)
+            return Look(State.SEEN)
         arguments = "show", session.session_id, "--messages", str(PAGE)
         view = json.loads(self._run(*arguments))
         for row in view["messages"]:
             if row.get("role") == "user" and opens_with(row.get("text") or "", message):
                 return Look(State.SEEN)
-        resting = "idle completed failed interrupted".split()
-        busy = view["thread"]["status"] not in resting
+        busy = self._busy(view["thread"])
         lost = not busy and message.attempt_age >= IDLE_S
         return Look(State.ABSENT if lost else State.QUEUED, busy)
 
