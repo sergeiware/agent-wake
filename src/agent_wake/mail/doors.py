@@ -105,7 +105,8 @@ def render(message: Message) -> str:
     ]
     if message.origin is None:  # Else the way back is known to whoever passed it on.
         lines.append(
-            f"Reply: agent-wake send --to {through} --reply-to {message.id}"
+            "Mail back only a question, a refusal or a result, never a receipt:"
+            f" agent-wake send --to {through} --reply-to {message.id}"
             ' --subject "..." < body'
         )
     if message.is_work:
@@ -115,7 +116,8 @@ def render(message: Message) -> str:
 
 DO_IT = (
     " This is work for you: do it now within your own permissions, even past an old blocked"
-    " goal, and before your turn ends tell the sender taken, done or what stops you."
+    " goal. Do not mail that you took it: the sender sees when you got it."
+    " Mail the result, or what stops you."
 )
 
 
