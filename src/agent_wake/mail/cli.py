@@ -169,7 +169,7 @@ def _fate(message):
     if message.finished_at:
         return f"finished {message.finished_at.astimezone():%m-%d %H:%M}"
     if message.delivered_at:
-        return f"taken {message.delivered_at.astimezone():%m-%d %H:%M}"
+        return f"delivered {message.delivered_at.astimezone():%m-%d %H:%M}"
     if message.queued_at:
         return "queued in a busy session"
     return f"waiting ({message.last_error})" if message.last_error else "waiting"

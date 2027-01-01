@@ -51,8 +51,8 @@ extra `agent-wake[mail]`, which adds the PostgreSQL driver and a websocket clien
 ## Commands
 
 A receipt is not mail. Each message tells its reader to answer only with a question, a refusal
-or a result. `agent-wake sent` shows when the session got the message (`taken`) and when it was
-finished, so the sender is not woken to learn that.
+or a result. `agent-wake sent` shows when the message reached the session (`delivered`) and when the session
+reported it handled (`finished`), so the sender is not woken to learn that.
 
 | Command | What it does |
 |---|---|

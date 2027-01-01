@@ -116,7 +116,7 @@ def render(message: Message) -> str:
 
 DO_IT = (
     " This is work for you: do it now within your own permissions, even past an old blocked"
-    " goal. Do not mail that you took it: the sender sees when you got it."
+    " goal. Do not mail that you took it: the sender sees that it reached you."
     " Mail the result, or what stops you."
 )
 
