@@ -17,6 +17,7 @@ from uuid import UUID, uuid4, uuid5
 
 from ..config import overlay_path
 from ..waiting import wait_readable
+from .approval_proof import missing_approval_proof
 from .exchange import configure, message_item
 from .store import (
     Address,
@@ -88,6 +89,11 @@ def send(
     A message for a host of the other group first passes the content check, and
     ``urgent`` asks the exchanger not to wait for its next sweep.
     """
+    if missing := missing_approval_proof(subject, body):
+        raise Refused(
+            "unproved approval: owner-approval claims require an exact quote, "
+            f"time (YYYY-MM-DD), and source location (missing: {', '.join(missing)})"
+        )
     base = id or uuid4()
     # Several rows cannot share one id, so each address gets its own, the same every time.
     ids = [base if len(to) == 1 else uuid5(base, str(address)) for address in to]

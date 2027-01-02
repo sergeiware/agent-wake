@@ -15,6 +15,7 @@ from .exchange import configure
 from .exchange import serve as serve_exchange
 from .receive import serve
 from .sessions import Records
+from .approval_proof import UNPROVED_BANNER, missing_approval_proof
 from .store import (
     RECEIVER,
     Address,
@@ -181,8 +182,13 @@ def _inbox(args):
         _print_json(messages)
         return 0
     for one in messages:
+        flag = (
+            f"  [{UNPROVED_BANNER}]"
+            if missing_approval_proof(one.subject, one.body)
+            else ""
+        )
         print(
-            f"{one.id} from {one.from_name}@{one.from_host}  {_fate(one)}  {one.subject}"
+            f"{one.id} from {one.from_name}@{one.from_host}  {_fate(one)}  {one.subject}{flag}"
         )
     return 0
 
