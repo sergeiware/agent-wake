@@ -1,4 +1,4 @@
--- Run by the cluster owner, connected to the database "mail". Rerun to upgrade.
+-- Run by a superuser, connected to the database "mail". Rerun to upgrade.
 BEGIN;
 
 DO $bootstrap$ BEGIN
@@ -192,6 +192,9 @@ BEGIN
     LOOP
         EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', taker);
         EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO mail_owner', taker);
+        IF has_function_privilege('mail_host', taker, 'EXECUTE') THEN
+            RAISE EXCEPTION '% is still open to hosts: run schema.sql as a superuser', taker;
+        END IF;
     END LOOP;
 END $locks$;
 COMMIT;

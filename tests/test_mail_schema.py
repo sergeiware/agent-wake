@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from mail_stand_ins import (
     HOSTS,
+    SCHEMA,
     eventually,
 )
 
@@ -303,6 +304,22 @@ def test_given_a_host_login_when_it_takes_an_advisory_lock_itself_then_it_is_den
 ):
     with denied():
         login("a", query)
+
+
+def test_given_an_open_lock_when_a_non_superuser_upgrades_then_the_upgrade_fails(
+    database,
+):
+    database.admin("CREATE ROLE upgrader LOGIN IN ROLE mail_owner, mail_host")
+    database.admin("GRANT EXECUTE ON FUNCTION pg_advisory_lock(bigint) TO PUBLIC")
+    try:
+        with (
+            psycopg.connect(database.dsn("upgrader"), autocommit=True) as owner,
+            pytest.raises(psycopg.errors.RaiseException, match="as a superuser"),
+        ):
+            owner.execute(SCHEMA.read_text(encoding="utf-8"))
+    finally:
+        database.admin(SCHEMA.read_text(encoding="utf-8"))
+        database.admin("DROP ROLE upgrader")
 
 
 def test_given_an_exchanger_when_a_second_claims_the_same_group_then_it_waits(
