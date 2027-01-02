@@ -280,10 +280,47 @@ def test_given_a_receiver_when_a_second_or_an_old_one_starts_then_it_is_refused(
         first.listen()
         with pytest.raises(Unavailable, match="another receiver"):
             second.listen()
-        assert login("b", old) == [(False,)]
+        with denied():
+            login("b", old)
     finally:
         first.connection.close()
         second.connection.close()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT pg_advisory_lock(1)",
+        "SELECT pg_advisory_lock_shared(1)",
+        "SELECT pg_try_advisory_lock(1, 2)",
+        "SELECT pg_try_advisory_lock_shared(1)",
+        "SELECT pg_advisory_xact_lock(1)",
+        "SELECT pg_try_advisory_xact_lock_shared(1, 2)",
+    ],
+)
+def test_given_a_host_login_when_it_takes_an_advisory_lock_itself_then_it_is_denied(
+    login, query
+):
+    with denied():
+        login("a", query)
+
+
+def test_given_an_exchanger_when_a_second_claims_the_same_group_then_it_waits(
+    database,
+):
+    first = PostgresStore.connect(database.dsn(HOSTS["host-a"]), program=RECEIVER)
+    second = PostgresStore.connect(database.dsn(HOSTS["host-b"]), program=RECEIVER)
+    with ThreadPoolExecutor() as pool:
+        try:
+            first.claim_exchange("far")
+            waiting = pool.submit(second.claim_exchange, "far")
+            with pytest.raises(FutureTimeout):
+                waiting.result(0.5)
+            first.connection.close()
+            waiting.result(5)
+        finally:
+            first.connection.close()
+            second.connection.close()
 
 
 def test_given_named_locks_when_a_host_takes_one_then_no_receiver_key_is_held(

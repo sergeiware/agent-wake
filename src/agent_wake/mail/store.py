@@ -396,10 +396,7 @@ class PostgresStore:
                 self.connection.execute(
                     "SELECT set_config(%s, %s, false)", (name, value)
                 )
-            self.connection.execute(
-                "SELECT pg_advisory_lock(hashtextextended(%s, 0))",
-                (f"agent-wake-exchange {far_group}",),
-            )
+            self.connection.execute("SELECT mail.claim_exchange(%s)", (far_group,))
             # Lifted for the wait only.
             self.connection.execute("RESET statement_timeout")
             self.connection.execute(f"LISTEN {EXCHANGE_BELL}")
