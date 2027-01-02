@@ -63,6 +63,7 @@ def add_parsers(commands):
     send.add_argument(
         "--reply-to", type=UUID, metavar="ID", help="the message that this answers"
     )
+    send.add_argument("--replaces", type=UUID, action="append", help="closes ID")
     send.add_argument(
         "--origin", metavar="NAME@HOST", help="who wrote it, when you only pass it on"
     )
@@ -137,6 +138,7 @@ def _send(args):
             origin=args.origin,
             id=message_id,
             urgent=args.urgent,
+            replaces=args.replaces or (),
         )
     except Unavailable as exc:
         fate = "it may be stored" if exc.unsure else "not sent"

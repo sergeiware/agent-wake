@@ -276,6 +276,7 @@ up to 25 at once after a quiet minute.
 | `agent-wake session retire NAME` | Closes a name for new mail. Refuses, with a list, while mail still waits for it. |
 | `agent-wake sessions --json` | Lists every host's sessions with their state, start time, and host's last receiver activity. |
 | `agent-wake inbox [--all]`, `agent-wake sent` | A session's messages, with their text if `--json` is given. The session's name comes from `AGENT_WAKE_SESSION` or `--name`. |
+| `agent-wake send ... --replaces ID` | Closes your older message `ID` to the same session. Repeatable. |
 | `agent-wake done ID [--result TEXT]` | The session has handled the message. |
 | `agent-wake close ID --reason TEXT` | Finishes a message that cannot be delivered. |
 | `agent-wake health` | For each host: whether its receiver is connected, and its oldest waiting and held message. Exits 1 if any host is late. |

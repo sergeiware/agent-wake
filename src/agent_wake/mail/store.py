@@ -111,6 +111,9 @@ COLUMNS = """id, from_host, from_name, to_host, to_name, subject, body, reply_to
     origin, created_at, attempts, extract(epoch FROM now() - attempted_at)::float8 AS attempt_age,
     queued_at, last_error, delivered_at, finished_at, result"""
 WAITING = "delivered_at IS NULL AND finished_at IS NULL"
+REPLACE = """UPDATE mail.messages o SET finished_at=now(), result='replaced by '||n.id FROM mail.messages n
+ WHERE n.to_host=%s AND n.delivered_at IS NULL AND o.seq<n.seq AND o.finished_at IS NULL AND starts_with(n.body,'Replaces: ') AND strpos(split_part(n.body,E'\\n',1),o.id::text)>0
+ AND (o.to_host,o.to_name,o.from_host,o.from_name)=(n.to_host,n.to_name,n.from_host,n.from_name)"""
 SENT_FIELDS = "from_name to_host to_name subject body reply_to is_work origin".split()
 
 
@@ -304,6 +307,7 @@ class PostgresStore:
         # Cleared before the read: a bell during it belongs to the next round.
         self._rung = False
         with _database():
+            self.connection.execute(REPLACE, (self.host,))
             return self._rows(
                 Message,
                 f"SELECT {COLUMNS} FROM mail.messages"

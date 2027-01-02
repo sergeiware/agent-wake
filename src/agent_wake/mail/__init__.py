@@ -83,6 +83,7 @@ def send(
     origin: str | None = None,
     id: UUID | None = None,
     urgent: bool = False,
+    replaces: Sequence[UUID] = (),
 ) -> list[Stored]:
     """Store one message per address, all or none. Repeating a send with its id is safe.
 
@@ -94,6 +95,8 @@ def send(
             "unproved approval: owner-approval claims require an exact quote, "
             f"time (YYYY-MM-DD), and source location (missing: {', '.join(missing)})"
         )
+    head = f"Replaces: {', '.join(map(str, replaces))}\n\n" if replaces else ""
+    body = head + body
     base = id or uuid4()
     # Several rows cannot share one id, so each address gets its own, the same every time.
     ids = [base if len(to) == 1 else uuid5(base, str(address)) for address in to]

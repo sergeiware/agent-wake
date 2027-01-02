@@ -430,3 +430,22 @@ def test_given_the_package_when_its_source_lines_are_counted_then_it_stays_small
     sources = [*folder.rglob("*.py"), *folder.rglob("*.sql")]
 
     assert sum(len(p.read_text(encoding="utf-8").splitlines()) for p in sources) <= 3360
+
+
+def test_given_a_message_that_replaces_older_ones_when_read_by_the_receiver_then_only_the_senders_own_are_closed(
+    bob, as_host, database
+):
+    as_host("login_a")
+    [old] = mail.send([bob], "old", "b", sender="ann", work=True)
+    [other] = mail.send([bob], "other", "b", sender="cat", work=True)
+    [new] = mail.send(
+        [bob], "new", "b", sender="ann", work=True, replaces=[old.id, other.id]
+    )
+
+    with database.store("host-b") as store:
+        waiting = [message.id for message in store.waiting()]
+    as_host("login_b")
+    closed = {m.id: m.result for m in mail.inbox("bob", open_only=False)}
+
+    assert waiting == [other.id, new.id]
+    assert closed == {old.id: f"replaced by {new.id}", other.id: None, new.id: None}
