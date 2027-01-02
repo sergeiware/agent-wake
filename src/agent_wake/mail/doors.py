@@ -23,6 +23,7 @@ from uuid import UUID
 
 from ..liveness import process_start
 from .app_server import ask
+from .approval_proof import mark_if_unproved
 from .sessions import Session, state_folder
 from .store import Message
 
@@ -110,7 +111,7 @@ def render(message: Message) -> str:
         )
     if message.is_work:
         lines.append(f"When it is handled: agent-wake done {message.id}")
-    return "\n".join(lines)
+    return mark_if_unproved(message.subject, message.body, "\n".join(lines))
 
 
 DO_IT = (
