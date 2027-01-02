@@ -1,4 +1,4 @@
--- Run by the cluster owner, connected to the database "mail". Rerun to upgrade.
+-- Run by a superuser, connected to the database "mail". Rerun to upgrade.
 BEGIN;
 
 DO $bootstrap$ BEGIN
@@ -175,6 +175,26 @@ CREATE OR REPLACE FUNCTION mail.try_named_lock(name text) RETURNS boolean LANGUA
 SET search_path = '' AS $$ SELECT pg_try_advisory_lock(hashtext('agent-wake-host ' || mail.my_host()), hashtext(name)) $$;
 CREATE OR REPLACE FUNCTION mail.named_xact_lock(name text) RETURNS void LANGUAGE sql SECURITY DEFINER
 SET search_path = '' AS $$ SELECT pg_advisory_xact_lock(hashtext('agent-wake-named'), hashtext(name)) $$;
-REVOKE ALL ON FUNCTION mail.claim_receiver(), mail.try_named_lock, mail.named_xact_lock FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION mail.claim_receiver(), mail.try_named_lock, mail.named_xact_lock TO mail_host;
+CREATE OR REPLACE FUNCTION mail.claim_exchange(far_group text) RETURNS void LANGUAGE sql SECURITY DEFINER
+SET search_path = '' AS $$ SELECT pg_advisory_lock(hashtextextended('agent-wake-exchange ' || far_group, 0)) $$;
+REVOKE ALL ON FUNCTION mail.claim_receiver(), mail.try_named_lock, mail.named_xact_lock, mail.claim_exchange FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION mail.claim_receiver(), mail.try_named_lock, mail.named_xact_lock, mail.claim_exchange TO mail_host;
+
+-- A lock is taken only through the functions above, so no login can take another's key.
+RESET ROLE;
+DO $locks$
+DECLARE taker regprocedure;
+BEGIN
+    FOR taker IN
+        SELECT oid FROM pg_proc
+        WHERE pronamespace = 'pg_catalog'::regnamespace
+          AND proname ~ '^pg_(try_)?advisory_(xact_)?lock'
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', taker);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO mail_owner', taker);
+        IF has_function_privilege('mail_host', taker, 'EXECUTE') THEN
+            RAISE EXCEPTION '% is still open to hosts: run schema.sql as a superuser', taker;
+        END IF;
+    END LOOP;
+END $locks$;
 COMMIT;

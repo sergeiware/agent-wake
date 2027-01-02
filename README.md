@@ -299,7 +299,7 @@ mail for agy sessions waits and `agent-wake sent` says why.
 To set it up:
 
 1. Create a database named `mail`, and run
-   [`schema.sql`](src/agent_wake/mail/schema.sql) in it as its owner.
+   [`schema.sql`](src/agent_wake/mail/schema.sql) in it as a superuser.
    Rerun the same script to upgrade an existing mail database. The receiver records its
    activity when it connects, when it writes, and every five minutes while idle.
 2. Add one login per host. The login decides which host a sender is, so it cannot be faked:
