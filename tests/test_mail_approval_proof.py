@@ -55,5 +55,7 @@ def test_render_marks_unproved_approval_and_leaves_proved_clean() -> None:
 
 
 def test_negated_or_waiting_approval_is_not_flagged() -> None:
-    assert not claims_owner_approval("Design ready", "Waiting on owner approval before build.")
+    assert not claims_owner_approval(
+        "Design ready", "Waiting on owner approval before build."
+    )
     assert missing_approval_proof("Status", "No owner approval was given.") == ()
